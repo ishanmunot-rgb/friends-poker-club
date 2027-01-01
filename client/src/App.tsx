@@ -20,10 +20,9 @@ const NAV = [
 const SHORT: Record<string, string> = { '/rooms': 'Rooms', '/leaderboard': 'Leaders', '/ledger': 'Ledger' };
 
 function Shell({ children }: { children: ReactNode }) {
-  const { me, temporary } = useMe();
+  const { me } = useMe();
   return (
     <div className="lg:pl-60">
-      {temporary && <p className="bg-gold px-4 py-2 text-center font-[600] text-[#241405]">The database is not connected yet. Accounts and results are erased when the server restarts.</p>}
       <nav aria-label="Main" className="fixed inset-y-0 left-0 hidden w-60 flex-col gap-1 bg-[#160d26] p-4 lg:flex">
         <Link to="/" className="mb-5 mt-2 flex items-center gap-3 px-2"><img src="/icon.svg" alt="" className="size-10" /><span className="font-display text-xl leading-none">Friends<br />Poker Club</span></Link>
         {NAV.map(([to, label, Icon]) => (

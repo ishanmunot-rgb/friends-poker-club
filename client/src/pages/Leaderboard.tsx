@@ -4,7 +4,8 @@ import { money, signed, tone } from '../lib/format.ts';
 import { NoRooms, RoomPicker, useRoomChoice, useRooms } from '../lib/rooms.tsx';
 import { Avatar, Empty, Loading, Problem, Tabs } from '../lib/ui.tsx';
 
-const PERIODS = [['session', 'Current session'], ['week', 'Last 7 days'], ['month', 'Last 30 days'], ['all', 'All time']] as const;
+const PERIODS = [['session', 'Session'], ['week', 'Weekly'], ['month', 'Monthly'], ['all', 'All time']] as const;
+const NOTE = { session: 'The session being played now, or the last one. ', week: 'Sessions started in the last 7 days. ', month: 'Sessions started in the last 30 days. ', all: '' };
 type Period = (typeof PERIODS)[number][0];
 
 export function Leaderboard() {
@@ -40,7 +41,7 @@ export function Leaderboard() {
               <tr key={p.user_id}><td><Link to={`/profile/${p.user_id}`} className="flex items-center gap-2.5 font-[640]"><span className="num w-5 text-mute">{i + 1}</span><Avatar name={p.name} n={p.avatar} size={32} />{p.name}</Link></td>
                 <td className={`font-[680] ${tone(p.net)}`}>{signed(p.net, u)}</td><td>{money(p.buy_ins, u)}</td><td>{money(p.cash_outs, u)}</td><td>{money(p.in_play, u)}</td><td>{p.sessions}</td><td>{signed(p.average, u)}</td><td>{signed(p.best_session, u)}</td><td>{p.hands_played}</td><td>{p.hands_won}</td><td>{pct(p)}</td></tr>))}</tbody>
           </table></div>
-          <p className="text-[15px] text-mute">{live ? 'Chips still on the table count towards net P/L until the session closes. ' : ''}A hand counts as won when a player takes any part of the pot.</p>
+          <p className="text-[15px] text-mute">{NOTE[period]}{live ? 'Chips still on the table count towards net P/L until the session closes. ' : ''}A hand counts as won when a player takes any part of the pot.</p>
         </>
       )}
     </div>

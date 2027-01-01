@@ -174,12 +174,14 @@ function BoardRow({ b, i, hand, state, cw, gap, many }: { b: Board; i: number; h
   const wilds = b.key === 'teenpatti' && b.cards.length ? [...new Set(b.cards.map((c) => (c[0] === 'T' ? '10' : c[0]!)))].join(' and ') : '';
   const own = b.slots < 5;
   const width = cw * 5 + gap * 4;
+  // With side pots, a game can pay different players different amounts.
+  const paid = r ? (new Set(r.winners.map((x) => x.amount)).size > 1 ? r.winners.map((x) => `${name(x.seat)} ${short(x.amount, unit)}`).join(', ') : `${r.winners.map((x) => name(x.seat)).join(', ')} ${short(r.winners[0]!.amount, unit)}${r.winners.length > 1 ? ' each' : ''}`) : '';
   return (
     <section aria-label={b.label} style={{ width: own ? (b.slots === 1 ? cw * 2.35 : cw * 2 + gap + 26) : width, '--c': tint } as React.CSSProperties}>
       {many && (
         <div className="mb-[3px] flex items-baseline justify-between gap-2 text-[13px] leading-[17px]">
           <span className="whitespace-nowrap font-[680]" style={{ color: tint }}>{b.label}</span>
-          {r && !own && <span className="num truncate font-[640]">{r.winners.map((x) => name(x.seat)).join(', ')} {short(r.winners.reduce((s, x) => s + x.amount, 0), unit)}</span>}
+          {r && !own && <span className="num truncate font-[640]">{paid}</span>}
         </div>
       )}
       <div className="relative flex items-center" style={{ gap }}>
@@ -192,7 +194,7 @@ function BoardRow({ b, i, hand, state, cw, gap, many }: { b: Board; i: number; h
         {r?.handName && !own && <span className="absolute -bottom-1.5 left-1/2 max-w-full -translate-x-1/2 truncate rounded-full px-2.5 py-px text-[12.5px] font-[660] text-[#1d1230]" style={{ background: tint }}>{r.handName}</span>}
       </div>
       {wilds && !r && <p className="mt-1 whitespace-nowrap text-[13px] font-[620] leading-4">Wild: {wilds}</p>}
-      {r && own && <p className="num mt-1 text-[13px] font-[620] leading-[15px]"><span style={{ color: tint }}>{r.handName}</span><br />{r.winners.map((x) => name(x.seat)).join(', ')} {short(r.winners.reduce((s, x) => s + x.amount, 0), unit)}</p>}
+      {r && own && <p className="num mt-1 text-[13px] font-[620] leading-[15px]"><span style={{ color: tint }}>{r.handName}</span><br />{paid}</p>}
       {r && !many && <p className="num mt-2.5 text-center font-[640]">{r.winners.map((x) => `${name(x.seat)} ${money(x.amount, unit)}`).join(', ')}</p>}
     </section>
   );

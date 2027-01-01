@@ -141,8 +141,15 @@ export function Toggle({ label, hint, on, onChange }: { label: string; hint?: st
   );
 }
 export function Tabs<T extends string>({ value, options, onChange, label }: { value: T; options: readonly (readonly [T, ReactNode])[]; onChange: (v: T) => void; label: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Keep the chosen tab in sight when the row is wider than the phone.
+  useEffect(() => {
+    const row = ref.current!;
+    const tab = row.querySelector<HTMLElement>('[aria-selected=true]');
+    if (tab) row.scrollLeft = tab.offsetLeft - (row.clientWidth - tab.offsetWidth) / 2;
+  }, [value]);
   return (
-    <div role="tablist" aria-label={label} className="noscroll -mx-4 flex gap-1 overflow-x-auto px-4">
+    <div ref={ref} role="tablist" aria-label={label} className="noscroll relative -mx-4 flex gap-1 overflow-x-auto px-4">
       {options.map(([k, t]) => (
         <button key={k} role="tab" aria-selected={k === value} onClick={() => onChange(k)}
           className={`min-h-11 shrink-0 whitespace-nowrap border-b-[3px] px-3 font-[600] ${k === value ? 'border-gold text-ivory' : 'border-transparent text-mute hover:text-ivory'}`}>{t}</button>

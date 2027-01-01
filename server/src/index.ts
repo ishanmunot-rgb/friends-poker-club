@@ -13,6 +13,15 @@ import { attachSockets } from './ws.ts';
 
 const dist = fileURLToPath(new URL('../../dist', import.meta.url));
 
+if (config.needsDatabase) {
+  // The built-in database needs more memory than a small host gives, and would lose everything on a restart anyway.
+  const page = `<!doctype html><meta name="viewport" content="width=device-width"><title>Friends Poker Club</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#1d1230;color:#f6efdf;font:18px/1.5 system-ui"><div style="max-width:30rem;padding:2rem"><h1 style="font-size:2rem">One step left</h1><p>The app is installed. It opens as soon as its database is connected.</p><p>In Render, open <b>Environment</b>, add <b>DATABASE_URL</b> with the Supabase session pooler address, and save.</p></div>`;
+  createServer((req, res) => {
+    const health = req.url === '/healthz';
+    res.writeHead(health ? 200 : 503, { 'content-type': health ? 'application/json' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(health ? '{"ok":true}' : page);
+  }).listen(config.port, config.host, () => console.log('Waiting for DATABASE_URL to be set'));
+  await new Promise(() => {}); // setting the variable starts the app again
+}
 await openDatabase();
 
 const app = express();
@@ -53,7 +62,6 @@ const server = createServer(app);
 attachSockets(server);
 server.listen(config.port, config.host, () => {
   console.log(`Friends Poker Club is running on port ${config.port} with ${db.kind}`);
-  if (config.temporary) console.warn('No DATABASE_URL is set. Everything is erased when this server restarts');
 });
 let handOver = async () => {};
 void db.takeCharge(() => {

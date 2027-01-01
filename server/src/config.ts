@@ -11,8 +11,8 @@ export const config = {
   databaseCa: env.DATABASE_CA_CERT?.replace(/\\n/g, '\n') || undefined,
   databasePoolSize: int(env.DATABASE_POOL_SIZE, 5),
   dataDir: env.DATA_DIR || './data',
-  /** Hosted without a database: fine for a first look, but nothing survives a restart. */
-  temporary: Boolean(env.RENDER) && !env.DATABASE_URL,
+  /** On Render there is no lasting disk, so the app waits for a real database. */
+  needsDatabase: Boolean(env.RENDER) && !env.DATABASE_URL,
   /** The public address, used for invitation links. Worked out from the request when empty. */
   publicUrl: (env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/$/, ''),
   /** Pauses between streets and hands are multiplied by this. Tests set it to 0. */

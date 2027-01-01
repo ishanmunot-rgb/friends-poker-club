@@ -14,7 +14,7 @@ export const dateTime = (d: string | number) => dayTime.format(new Date(d));
 export const time = (d: string | number) => clock.format(new Date(d));
 export const ago = (d: string | number) => {
   const m = Math.floor((Date.now() - new Date(d).getTime()) / 60_000);
-  return m < 1 ? 'just now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+  return m < 1 ? 'under a minute' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
 
 export const GAME: Record<string, string> = { holdem: "Texas Hold'em", omaha: 'Pot-Limit Omaha', twotwo: '2-2 Texas', worldcup: 'World Cup' };

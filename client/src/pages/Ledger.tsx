@@ -38,7 +38,8 @@ export function Ledger() {
 
 export function LedgerTable({ rows, unit, first, label }: { rows: any[]; unit: Unit; first: string; label: (r: any) => React.ReactNode }) {
   const sum = (k: string) => rows.reduce((s, r) => s + r[k], 0);
-  const cols = [['initial_buy_in', 'Initial'], ['rebuys', 'Rebuys'], ['add_ons', 'Add-ons'], ...(rows.some((r) => r.corrections) ? [['corrections', 'Corrections']] : []), ['buy_ins', 'Total buy-ins'], ['in_play', 'Chips in play'], ['cash_outs', 'Cash-out'], ['net', 'Net P/L']] as [string, string][];
+  // Net P/L first: on a phone the later columns are a swipe away.
+  const cols = [['net', 'Net P/L'], ['buy_ins', 'Total buy-ins'], ['cash_outs', 'Cash-out'], ['in_play', 'Chips in play'], ['initial_buy_in', 'Initial'], ['rebuys', 'Rebuys'], ['add_ons', 'Add-ons'], ...(rows.some((r) => r.corrections) ? [['corrections', 'Corrections']] : [])] as [string, string][];
   const cell = (k: string, v: number) => <td key={k} className={k === 'net' ? `font-[680] ${tone(v)}` : k === 'buy_ins' ? 'font-[640]' : ''}>{k === 'net' ? signed(v, unit) : money(v, unit)}</td>;
   return (
     <div className="panel overflow-x-auto p-1.5"><table className="ledger">

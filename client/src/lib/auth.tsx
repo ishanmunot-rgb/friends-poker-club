@@ -2,14 +2,13 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { get } from './api.ts';
 
 export interface Me { id: string; username: string; name: string; avatar: number }
-const Ctx = createContext<{ me: Me | null; setMe: (m: Me | null) => void; temporary: boolean }>({ me: null, setMe: () => {}, temporary: false });
+const Ctx = createContext<{ me: Me | null; setMe: (m: Me | null) => void }>({ me: null, setMe: () => {} });
 export const useMe = () => useContext(Ctx);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [error, setError] = useState('');
-  const [temporary, setTemporary] = useState(false);
-  const load = () => get('/me').then((r) => { setMe(r.user); setTemporary(r.temporary); setError(''); }, (e) => setError(e.message));
+  const load = () => get('/me').then((r) => { setMe(r.user); setError(''); }, (e) => setError(e.message));
   useEffect(() => {
     void load();
     const out = () => setMe(null);
@@ -23,5 +22,5 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  return <Ctx.Provider value={{ me, setMe, temporary }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ me, setMe }}>{children}</Ctx.Provider>;
 }

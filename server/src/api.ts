@@ -78,7 +78,7 @@ api.post('/logout', async (req, res) => {
 });
 api.get('/me', async (req, res) => {
   const u = await userFrom(req);
-  res.json({ user: u && publicUser(u), temporary: config.temporary });
+  res.json({ user: u && publicUser(u) });
 });
 
 /** What an invitation shows before someone signs in. */
