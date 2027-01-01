@@ -1,0 +1,56 @@
+{
+  "name": "friends-poker-club",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Private, virtual-chip poker rooms for friends: Texas Hold'em, Pot-Limit Omaha and 2-2 Texas.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "vite build",
+    "start": "node server/src/index.ts",
+    "dev": "node --watch server/src/index.ts",
+    "dev:client": "vite",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p client",
+    "test": "node --test tests/engine.test.ts tests/server.test.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@fontsource-variable/anek-latin": "^6.0.3",
+    "@fontsource/rozha-one": "^6.0.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.4.0",
+    "compression": "^1.8.2",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "lucide-react": "^1.98.0",
+    "pdfkit": "^0.22.0",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router": "^8.5.5",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.6",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.8.1",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pdfkit": "^0.17.7",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "^11.1.1",
+      "unzipper": "^0.12.3"
+    }
+  }
+}

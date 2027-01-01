@@ -1,0 +1,16 @@
+# Render Blueprint: one free web service. The database is Supabase.
+services:
+  - type: web
+    name: friends-poker-club
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    numInstances: 1 # the live tables belong to one server; see README
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
