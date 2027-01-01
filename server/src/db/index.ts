@@ -18,10 +18,30 @@ interface Driver extends Db {
 const LOCK = 727_001; // any fixed number: the advisory lock that stands for "runs the poker tables"
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Say what is wrong with the address without ever printing it, because it holds the password. */
+function parseAddress(url: string): URL {
+  if (/[[\]]/.test(url)) throw new Error('DATABASE_URL still has square brackets. Replace the placeholder, brackets included, with the database password');
+  if (!/^postgres(ql)?:\/\//.test(url)) throw new Error('DATABASE_URL must start with postgresql://. Copy the whole connection string');
+  try {
+    return new URL(url);
+  } catch {
+    throw new Error('DATABASE_URL could not be read. A symbol in the password may be breaking it; use letters and numbers only');
+  }
+}
+function explain(e: any): Error {
+  const code = e?.code ?? '';
+  const hint = code === '28P01' || /password authentication failed|SASL/i.test(e?.message ?? '') ? 'the password in DATABASE_URL is wrong'
+    : code === 'ENOTFOUND' ? 'the server name in DATABASE_URL is wrong'
+    : /tenant or user not found/i.test(e?.message ?? '') ? 'the user name or server name in DATABASE_URL is wrong'
+    : ['ENETUNREACH', 'EHOSTUNREACH'].includes(code) ? 'the server cannot be reached. Use the session pooler address, not the direct connection'
+    : `${code} ${e?.message ?? e}`.trim();
+  return new Error(`Could not open the database: ${hint}`);
+}
+
 async function postgres(url: string): Promise<Driver> {
   const { default: pg } = await import('pg');
   pg.types.setTypeParser(20, Number); // bigint ids and counts stay far below 2^53
-  const u = new URL(url);
+  const u = parseAddress(url);
   const mode = u.searchParams.get('sslmode');
   u.searchParams.delete('sslmode'); // handled below, so the driver does not apply its own meaning
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) || !u.hostname.includes('.');
@@ -100,5 +120,10 @@ export let db: Driver;
 
 export async function openDatabase(): Promise<void> {
   db = config.databaseUrl ? await postgres(config.databaseUrl) : await embedded(config.dataDir);
+  try {
+    await db.query('SELECT 1');
+  } catch (e) {
+    throw explain(e);
+  }
   await db.script(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
 }

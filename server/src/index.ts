@@ -22,7 +22,12 @@ if (config.needsDatabase) {
   }).listen(config.port, config.host, () => console.log('Waiting for DATABASE_URL to be set'));
   await new Promise(() => {}); // setting the variable starts the app again
 }
-await openDatabase();
+try {
+  await openDatabase();
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(1);
+}
 
 const app = express();
 app.set('trust proxy', 1);
