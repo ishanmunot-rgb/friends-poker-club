@@ -58,7 +58,7 @@ export function Play() {
     const key = state.you.legal && h ? `${h.id}:${h.turnId}` : '';
     if (key && key !== mine.current) {
       play('turn');
-      if (getPrefs().sound) navigator.vibrate?.(120);
+      if (getPrefs().sound && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(120);
     }
     mine.current = key;
   }, [state?.at]);
@@ -84,7 +84,8 @@ export function Play() {
   const unread = chat.filter((m) => m.id > read && m.user_id !== state.you.userId).length;
   const s = state.session;
   const game = state.hand && state.hand.status !== 'complete' ? state.hand : null;
-  const line = `${GAME[game?.format ?? state.config.format]}, ${LIMIT[game?.structure ?? state.config.structure]!.toLowerCase()} ${money(game?.sb ?? state.config.smallBlind, state.config.unit)}/${money(game?.bb ?? state.config.bigBlind, state.config.unit)}`;
+  const fmt = game?.format ?? state.config.format;
+  const line = `${GAME[fmt]}, ${fmt === 'omaha' ? '' : `${LIMIT[game?.structure ?? state.config.structure]!.toLowerCase()} `}${money(game?.sb ?? state.config.smallBlind, state.config.unit)}/${money(game?.bb ?? state.config.bigBlind, state.config.unit)}`;
   const icon = (p: Panel, label: string, Icon: typeof MessageCircle, badge = 0) => <button key={p} onClick={() => setPanel(p)} aria-label={badge ? `${label}, ${badge} new` : label} className="relative grid size-11 place-items-center rounded-full text-mute hover:text-ivory lg:hidden"><Icon size={22} />{badge > 0 && <span className="num absolute right-0.5 top-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[#c0303f] px-1 text-[11px] font-[700] text-white">{Math.min(badge, 99)}</span>}</button>;
   const body = (p: Panel) => p === 'chat' ? <Chat chat={chat} me={state.you.userId} send={send} /> : p === 'ledger' ? <TableLedger state={state} /> : s ? <HandHistory roomId={state.room.id} sessionId={s.id} unit={state.config.unit} refresh={state.hand?.status === 'complete' ? state.hand.id : ''} /> : <p className="text-mute">Hands appear here once a session starts.</p>;
   return (

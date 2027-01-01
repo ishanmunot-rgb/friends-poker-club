@@ -13,7 +13,6 @@ import { addTransaction, audit, reconcile, type TxKind } from './ledger.ts';
 import { configSchema, deckInfo, type RoomConfig } from './room-config.ts';
 
 const SEATS = 9;
-const fmt = (n: number) => n.toLocaleString('en-IN');
 
 interface Seat {
   seat: number;
@@ -192,6 +191,10 @@ export class Table {
   seatedCount(): number {
     return this.s.seats.filter(Boolean).length;
   }
+  /** An amount as this room shows it. */
+  private cash(n: number): string {
+    return `${n < 0 ? '-' : ''}${this.config.unit === 'inr' ? '₹' : ''}${Math.abs(n).toLocaleString('en-IN')}`;
+  }
   private name(userId: string): string {
     return this.members.get(userId)?.name ?? 'Player';
   }
@@ -339,7 +342,7 @@ export class Table {
       const seat = this.seatOf(userId);
       if (!seat) throw new AppError('Take a seat first');
       const have = this.chipsNow(seat);
-      if (this.config.maxBuyIn - have <= 0) throw new AppError(`You already have the maximum of ${fmt(this.config.maxBuyIn)}`);
+      if (this.config.maxBuyIn - have <= 0) throw new AppError(`You already have the maximum of ${this.cash(this.config.maxBuyIn)}`);
       this.checkAmount(amount, have > 0 ? 1 : this.config.minBuyIn, this.config.maxBuyIn - have);
       await this.checkRebuyRules(userId, have);
       if (this.config.approveBuyIns && !this.isAdmin(userId)) {
@@ -360,7 +363,7 @@ export class Table {
 
   private checkAmount(amount: number, min: number, max: number): void {
     if (!Number.isSafeInteger(amount)) throw new AppError('Enter a whole number of chips');
-    if (amount < min || amount > max) throw new AppError(`Enter an amount from ${fmt(min)} to ${fmt(max)}`);
+    if (amount < min || amount > max) throw new AppError(`Enter an amount from ${this.cash(min)} to ${this.cash(max)}`);
   }
 
   private async checkRebuyRules(userId: string, have: number): Promise<void> {
@@ -382,7 +385,7 @@ export class Table {
     const [r] = await db.query('INSERT INTO poker.buy_in_requests (session_id, user_id, amount) VALUES ($1, $2, $3) RETURNING id', [this.session!.id, userId, amount]);
     await this.writeState(db, this.s);
     this.requests.push({ id: r!.id, userId, amount });
-    this.events.push({ k: 'request', text: `${this.name(userId)} asks to buy in for ${fmt(amount)}` });
+    this.events.push({ k: 'request', text: `${this.name(userId)} asks to buy in for ${this.cash(amount)}` });
   }
 
   async decideRequest(actorId: string, requestId: string, approve: boolean): Promise<void> {
@@ -442,7 +445,7 @@ export class Table {
     });
     this.requests = this.requests.filter((r) => r.userId !== userId);
     const word = { initial_buy_in: 'bought in for', rebuy: 'rebought for', add_on: 'added' }[kind as 'rebuy'];
-    this.events.push({ k: 'chips', seat: this.seatOf(userId)!.seat, text: `${this.name(userId)} ${word} ${fmt(amount)}${busy ? ', in play from the next hand' : ''}` });
+    this.events.push({ k: 'chips', seat: this.seatOf(userId)!.seat, text: `${this.name(userId)} ${word} ${this.cash(amount)}${busy ? ', in play from the next hand' : ''}` });
     this.schedule();
     this.broadcast();
   }
@@ -456,7 +459,7 @@ export class Table {
       if (!seat) throw new AppError('Chips can only be corrected for a player at the table. Use "Move an entry" for anyone else');
       if (!Number.isSafeInteger(amount) || amount === 0) throw new AppError('Enter how many chips to add or remove');
       if (amount < 0 && this.inHand(userId)) throw new AppError('Wait until this hand is finished before removing chips');
-      if (seat.stack + seat.pending + amount < 0) throw new AppError(`${this.name(userId)} only has ${fmt(seat.stack)} at the table`);
+      if (seat.stack + seat.pending + amount < 0) throw new AppError(`${this.name(userId)} only has ${this.cash(seat.stack)} at the table`);
       const busy = this.inHand(userId);
       await this.commit(async (next, q) => {
         const s = next.seats[seat.seat]!;
@@ -466,7 +469,7 @@ export class Table {
         await q.query('UPDATE poker.session_players SET stack = stack + $3 WHERE session_id = $1 AND user_id = $2', [session.id, userId, amount]);
         await audit(q, { roomId: this.roomId, sessionId: session.id, actorId, targetId: userId, action: 'chips_corrected', details: { amount, reason } });
       });
-      this.note(`${this.name(userId)}'s chips were corrected by ${amount > 0 ? '+' : ''}${fmt(amount)}`);
+      this.note(`${this.name(userId)}'s chips were corrected by ${amount > 0 ? '+' : ''}${this.cash(amount)}`);
       this.schedule();
       this.broadcast();
     });
@@ -520,7 +523,7 @@ export class Table {
       for (const r of pending) await q.query(`UPDATE poker.buy_in_requests SET status = 'cancelled', decided_at = now() WHERE id = $1`, [r.id]);
     });
     this.requests = this.requests.filter((r) => !pending.includes(r));
-    for (const s of seats) this.events.push({ k: 'left', seat: s.seat, text: `${this.name(s.userId)} cashed out ${fmt(s.stack + s.pending)}` });
+    for (const s of seats) this.events.push({ k: 'left', seat: s.seat, text: `${this.name(s.userId)} cashed out ${this.cash(s.stack + s.pending)}` });
   }
 
   async setAway(userId: string, away: boolean): Promise<void> {

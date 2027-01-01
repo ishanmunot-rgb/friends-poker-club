@@ -67,6 +67,8 @@ export function Felt({ state, onSit }: { state: TableState; onSit: (seat: number
             if (p.committed <= 0) return null;
             const from = p.seat === you.seat ? { x: w / 2, y: h + 30 } : place(p.seat);
             const b = betSpot(place(p.seat), w, h);
+            const half = 20 + 3.7 * `${WORD[p.last ?? ''] ?? p.last} ${short(p.committed, state.config.unit)}`.length;
+            b.x = Math.min(w - half - 3, Math.max(half + 3, b.x));
             return <div key={`${p.seat}:${hand.street}:${p.committed}`} className="bet num" style={{ left: b.x, top: b.y, '--dx': `${from.x - b.x}px`, '--dy': `${from.y - b.y}px` } as React.CSSProperties}><Chip k={p.allIn ? '#1b1030' : '#c0303f'} /><span><span className="font-[520] text-[#cfe9dc]">{WORD[p.last ?? ''] ?? p.last}</span> {short(p.committed, state.config.unit)}</span></div>;
           })}
           {flights.map((f) => <div key={f.id} className="fly" style={{ left: f.from.x, top: f.from.y, '--x': `${f.to.x}px`, '--y': `${f.to.y}px`, animationDelay: `${f.delay}ms` } as React.CSSProperties}><Chip size={22} k="#e0962a" /></div>)}
@@ -125,7 +127,7 @@ function Middle({ state, w, h, wide }: { state: TableState; w: number; h: number
   const above = wide ? (topSeat && !row ? (many ? 82 : 46) : 20) : topSeat ? 62 : 30;
   const rows = many ? (row ? 1 : cup ? 2 : 3) : 1;
   const tall = ((h - above - 62 - (wide ? 20 : 0)) / rows - (cup && !row ? 40 : 27)) / 1.38;
-  const broad = row ? (w - 340) / 9.8 : (w - (wide ? 340 : n > 2 ? 186 : 90)) / 5;
+  const broad = row ? (w - 430) / 9.8 : (w - (wide ? 340 : n > 2 ? 186 : 90)) / 5;
   const cw = Math.floor(Math.max(25, Math.min(many ? (wide ? (row ? 64 : 58) : 48) : wide ? 84 : 58, tall, broad)));
   const done = hand.status === 'complete';
   const gap = Math.max(3, Math.round(cw * 0.09));
@@ -204,14 +206,14 @@ function BoardRow({ b, i, hand, state, cw, gap, many }: { b: Board; i: number; h
 export function CardGroups({ hand, p, w, row, four, label, brief, holding }: { hand: HandView; p: HandPlayer; w: number; row: boolean; four: boolean; label?: boolean; brief?: boolean; holding?: (string | null)[] }) {
   const many = hand.boards.length > 1;
   return (
-    <div className={`flex ${row ? 'items-start justify-center' : 'flex-col items-center'}`} style={{ gap: label ? 12 : 4 }}>
+    <div className={`flex justify-center ${row ? 'items-start' : 'flex-wrap'}`} style={label ? { gap: 12 } : row ? { gap: 4 } : { gap: 3, width: many || w < 20 ? w * 4 + 8 : w * 2 + 4 }}>
       {hand.boards.map((b, i) => {
         const won = b.result?.winners.some((x) => x.seat === p.seat);
         const lost = Boolean(b.result) && !won;
         const named = p.hands?.[i];
         return (
           <div key={b.key} className="flex flex-col items-center">
-            <div className="flex" style={{ gap: label ? 3 : 1.5, paddingBottom: many ? (label ? 5 : 2.5) : 0, borderBottom: many ? `${label ? 3.5 : 2}px solid ${TINT[i]}` : undefined }}>
+            <div className={`flex ${!row && !many ? 'flex-wrap' : ''}`} style={{ gap: label ? 3 : 1.5, paddingBottom: many ? (label ? 5 : 2.5) : 0, borderBottom: many ? `${label ? 3.5 : 2}px solid ${TINT[i]}` : undefined }}>
               {p.cards!.slice(...b.hole).map((c, k) => <Card key={c} c={c} w={w} four={four} tint={TINT[i]} hit={won} dim={p.folded || (lost && many)} className={label ? 'dealt' : 'flip'} delay={(b.hole[0] + k) * 45} />)}
             </div>
             {label && !brief && <p className="mt-1 text-center text-[13px] leading-[15px]" style={{ width: Math.max(many ? 92 : 220, (w + 3) * (b.hole[1] - b.hole[0]) + 8), minHeight: many ? 45 : 15 }}>{many && <span className="block font-[660]" style={{ color: TINT[i] }}>{b.label}</span>}<span className="text-mute">{named?.name ?? holding?.[i] ?? ''}</span>{named?.note && <span className="block text-[12px] text-mute">{plain(named.note)}</span>}</p>}
@@ -243,7 +245,7 @@ function SeatPod({ index, seat: s, at, wide, state, turn, onSit }: { index: numb
   const won = done && (p?.won ?? 0) > 0;
   const many = (hand?.boards.length ?? 1) > 1;
   const flat = !wide && at.side === 'top'; // name beside the medallion, to leave room for the boards
-  const bare = Boolean(show && many && !wide && !flat); // at a showdown the cards matter more than the medallion
+  const bare = Boolean(show && p && (p.cardCount > 3 || state.seats.length > 6) && !wide && !flat); // at a showdown the cards matter more than the medallion
   return (
     <div className={`seat ${won ? 'win' : ''} ${flat ? 'flat' : ''}`} style={pos}>
       <div className={`relative ${bare ? 'hidden' : ''}`}>
@@ -257,7 +259,7 @@ function SeatPod({ index, seat: s, at, wide, state, turn, onSit }: { index: numb
         <span className="num flex items-center justify-center gap-1 text-[14px] font-[700] text-gold">{won ? `+${short(p!.won, config.unit)}` : short(s.stack + (done ? s.pending : 0), config.unit)}</span>
       </div>
       {note && !show && !(p && p.committed > 0 && !done) && <span className={`mt-0.5 rounded-full px-2 text-[12px] font-[640] leading-[17px] ${note === 'All-in' ? 'bg-[#c0303f] text-white' : acting ? 'hidden' : 'bg-[#0009] text-[#e5def2]'}`}>{note}</span>}
-      {show && hand && <div className={flat ? 'absolute left-1/2 top-full mt-[3px] -translate-x-1/2' : 'mt-1'}><CardGroups hand={hand} p={p} w={at.side === 'top' ? 21 : 22} row={at.side === 'top' || at.side === 'bottom'} four={four} /></div>}
+      {show && hand && <div className={flat ? 'absolute left-1/2 top-full mt-[3px] -translate-x-1/2' : 'mt-1'}><CardGroups hand={hand} p={p} w={at.side === 'top' || at.side === 'bottom' ? 21 : !wide && (many || (state.seats.length > 6 && p.cardCount > 3)) ? 18 : 22} row={at.side === 'top' || at.side === 'bottom'} four={four} /></div>}
     </div>
   );
 }
