@@ -176,7 +176,7 @@ function Corrections({ d, unit }: { d: any; unit: Unit }) {
   );
 }
 
-const SETTING: Record<string, string> = { format: 'game', structure: 'betting', deckMode: 'deck', tenRule: 'ten in Closest To', smallBlind: 'small blind', bigBlind: 'big blind', startingStack: 'starting stack', minBuyIn: 'minimum buy-in', maxBuyIn: 'maximum buy-in', rebuyLimit: 'rebuys', allowAddOns: 'add-ons', approveBuyIns: 'buy-in approval', maxPlayers: 'players', turnSeconds: 'time per turn', sessionMinutes: 'session length', autoDeal: 'automatic dealing', dealerRotation: 'dealer button', unit: 'amounts shown as' };
+const SETTING: Record<string, string> = { format: 'game', structure: 'betting', deckMode: 'deck', tenRule: 'ten in Closest To', smallBlind: 'small blind', bigBlind: 'big blind', startingStack: 'starting stack', minBuyIn: 'minimum buy-in', maxBuyIn: 'maximum buy-in', rebuyLimit: 'rebuys', allowAddOns: 'add-ons', approveBuyIns: 'buy-in approval', maxPlayers: 'players', turnSeconds: 'time per turn', lockSeconds: 'time to lock cards', sessionMinutes: 'session length', autoDeal: 'automatic dealing', dealerRotation: 'dealer button', unit: 'amounts shown as' };
 const val = (v: unknown) => (v === true ? 'on' : v === false ? 'off' : v === null ? 'no limit' : GAME[String(v)] ?? String(v));
 function Audit({ roomId, unit, d }: { roomId: string; unit: Unit; d: any }) {
   const { data, error } = useData<{ entries: any[] }>(`/rooms/${roomId}/audit`, 8000);

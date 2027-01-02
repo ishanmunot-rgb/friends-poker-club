@@ -137,6 +137,24 @@ CREATE TABLE IF NOT EXISTS poker.hand_players (
 );
 CREATE INDEX IF NOT EXISTS hand_players_user ON poker.hand_players (user_id);
 
+-- Added with card locking. Hands played before it keep these empty.
+-- allocation holds the locked cards by game, e.g. {"omaha1": ["As", "Kd"], "omaha2": [...], "texas": [...]}.
+ALTER TABLE poker.hand_players ADD COLUMN IF NOT EXISTS allocation jsonb;
+ALTER TABLE poker.hand_players ADD COLUMN IF NOT EXISTS locked_at timestamptz;
+ALTER TABLE poker.hand_players ADD COLUMN IF NOT EXISTS locked_by text CHECK (locked_by IN ('player', 'timeout', 'automatic'));
+
+-- Every change a player made to their cards and the lock that ended it, in order.
+CREATE TABLE IF NOT EXISTS poker.card_allocations (
+  hand_id  uuid NOT NULL REFERENCES poker.hands(id),
+  seq      smallint NOT NULL,
+  user_id  uuid NOT NULL REFERENCES poker.users(id),
+  action   text NOT NULL CHECK (action IN ('arranged', 'locked')),
+  by       text NOT NULL CHECK (by IN ('player', 'timeout', 'automatic')),
+  cards    jsonb NOT NULL,
+  at       timestamptz NOT NULL,
+  PRIMARY KEY (hand_id, seq)
+);
+
 -- Every card that left the deck, in the order it was dealt.
 CREATE TABLE IF NOT EXISTS poker.cards (
   hand_id  uuid NOT NULL REFERENCES poker.hands(id) ON DELETE CASCADE,
@@ -201,7 +219,7 @@ CREATE TABLE IF NOT EXISTS poker.audit_log (
 );
 CREATE INDEX IF NOT EXISTS audit_room ON poker.audit_log (room_id, id DESC);
 
--- The ledger and the audit trail cannot be edited or deleted, not even by the game server.
+-- The ledger, the audit trail and the record of card locks cannot be edited or deleted, not even by the game server.
 CREATE OR REPLACE FUNCTION poker.append_only() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN
   RAISE EXCEPTION '% is append-only', TG_TABLE_NAME;
@@ -210,6 +228,9 @@ DROP TRIGGER IF EXISTS transactions_append_only ON poker.transactions;
 CREATE TRIGGER transactions_append_only BEFORE UPDATE OR DELETE ON poker.transactions FOR EACH ROW EXECUTE FUNCTION poker.append_only();
 DROP TRIGGER IF EXISTS audit_append_only ON poker.audit_log;
 CREATE TRIGGER audit_append_only BEFORE UPDATE OR DELETE ON poker.audit_log FOR EACH ROW EXECUTE FUNCTION poker.append_only();
+
+DROP TRIGGER IF EXISTS allocations_append_only ON poker.card_allocations;
+CREATE TRIGGER allocations_append_only BEFORE UPDATE OR DELETE ON poker.card_allocations FOR EACH ROW EXECUTE FUNCTION poker.append_only();
 
 CREATE OR REPLACE VIEW poker.buy_ins AS
   SELECT * FROM poker.transactions WHERE kind IN ('initial_buy_in', 'rebuy', 'add_on', 'correction_buy_in');

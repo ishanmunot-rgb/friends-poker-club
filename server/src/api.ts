@@ -7,7 +7,7 @@ import { db } from './db/index.ts';
 import { AppError, forbidden, notFound } from './errors.ts';
 import { allTimeLedger, audit, moveEntry, playerLedger, sessionLedger, sessionList, transactions } from './ledger.ts';
 import { collect, toExcel, toPdf } from './reports.ts';
-import { configSchema, defaultConfig } from './room-config.ts';
+import { configSchema, defaultConfig, fullConfig } from './room-config.ts';
 import { handDetail, handList, leaderboard, profile, type Period } from './stats.ts';
 import { getTable } from './table.ts';
 
@@ -221,7 +221,7 @@ rooms.get('/', async (req, res) => {
   const invites = await db.query(
     `SELECT token, created_at, uses FROM poker.room_invites WHERE room_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC`, [req.roomId]);
   res.json({
-    room: { id: r!.id, name: r!.name, host: r!.host, joinPolicy: r!.join_policy, config: r!.config, createdAt: r!.created_at },
+    room: { id: r!.id, name: r!.name, host: r!.host, joinPolicy: r!.join_policy, config: fullConfig(r!.config), createdAt: r!.created_at },
     role: req.role, admin: req.admin,
     members: members.filter((m) => m.status === 'active'), pending: members.filter((m) => m.status === 'pending'), removed: members.filter((m) => m.status === 'removed'),
     invites: (req.admin ? invites : invites.slice(0, 1)).map((i) => ({ ...i, url: `${base(req)}/join/${i.token}` })),

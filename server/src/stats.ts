@@ -1,4 +1,5 @@
 import { db, type Row } from './db/index.ts';
+import { FORMATS, type Format } from './engine/formats.ts';
 import { notFound } from './errors.ts';
 
 export type Period = 'session' | 'week' | 'month' | 'all';
@@ -84,10 +85,17 @@ export async function handDetail(viewerId: string, handId: string) {
   ]);
   const boards: string[][] = [];
   for (const c of cards) if (c.role === 'board') (boards[c.board] ??= [])[c.slot] = c.card;
+  const spec = FORMATS[hand.format as Format];
   return {
     hand,
     boards: Array.from(boards, (b) => b ?? []),
-    players: players.map((p) => ({ ...p, cards: p.shown || p.user_id === viewerId ? cards.filter((c) => c.role === 'hole' && c.user_id === p.user_id).map((c) => c.card) : null })),
+    players: players.map(({ allocation, hand_names, ...p }) => {
+      if (!p.shown && p.user_id !== viewerId) return { ...p, cards: null, pick: null, hand_names: null };
+      const dealt = cards.filter((c) => c.role === 'hole' && c.user_id === p.user_id).map((c) => c.card as string);
+      // Show cards where they were locked. Hands from before card locking show them as dealt.
+      const locked = allocation ? spec.boards.flatMap((b) => allocation[b.key] as string[]) : null;
+      return { ...p, hand_names, cards: spec.arrange === 'swap' && locked ? locked : dealt, pick: spec.arrange === 'pick' ? locked : null };
+    }),
     bets, pots,
   };
 }

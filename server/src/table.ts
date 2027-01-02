@@ -3,14 +3,17 @@ import type { WebSocket } from 'ws';
 import type { User } from './auth.ts';
 import { config as env } from './config.ts';
 import { db, type Db } from './db/index.ts';
-import { cardStr, shuffledDeck } from './engine/cards.ts';
+import { cardStr, parseCard, shuffledDeck, type Card } from './engine/cards.ts';
 import { showNumber, targetNumber } from './engine/closest.ts';
-import { FORMATS } from './engine/formats.ts';
-import { applyAction, createHand, currentHands, IllegalAction, legalActions, potTotal, stepRunout, type ActionType, type Hand } from './engine/hand.ts';
+import { boardIndex, FORMATS } from './engine/formats.ts';
+import {
+  applyAction, arrangeCards, createHand, currentHands, gameCards, IllegalAction, legalActions, live, lockCards, potTotal, stepRunout, upgradeHand,
+  type ActionType, type Hand, type HandPlayer,
+} from './engine/hand.ts';
 import { buildPots } from './engine/pots.ts';
 import { AppError, forbidden, notFound } from './errors.ts';
 import { addTransaction, audit, reconcile, type TxKind } from './ledger.ts';
-import { configSchema, deckInfo, type RoomConfig } from './room-config.ts';
+import { configSchema, deckInfo, fullConfig, type RoomConfig } from './room-config.ts';
 
 const SEATS = 9;
 
@@ -80,6 +83,7 @@ export class Table {
   private events: GameEvent[] = [];
   private timer: NodeJS.Timeout | null = null;
   private turnEndsAt = 0;
+  private lockEndsAt = 0;
   private nextHandAt = 0;
   private stopped = false;
 
@@ -95,13 +99,14 @@ export class Table {
   static async load(roomId: string): Promise<Table> {
     const [room] = await db.query('SELECT name, config FROM poker.rooms WHERE id = $1', [roomId]);
     if (!room) throw notFound('That room');
-    const t = new Table(roomId, room.name, room.config, await loadMembers(roomId));
+    const t = new Table(roomId, room.name, fullConfig(room.config), await loadMembers(roomId));
     const [live] = await db.query(
       `SELECT s.id, s.number, s.started_at, ts.state FROM poker.game_sessions s LEFT JOIN poker.table_states ts ON ts.session_id = s.id
        WHERE s.room_id = $1 AND s.status = 'live'`, [roomId]);
     if (live) {
       t.session = { id: live.id, number: live.number, startedAt: new Date(live.started_at).getTime() };
       if (live.state) t.s = live.state;
+      if (t.s.hand) upgradeHand(t.s.hand);
       t.requests = (await db.query(`SELECT id, user_id, amount FROM poker.buy_in_requests WHERE session_id = $1 AND status = 'pending' ORDER BY created_at`, [live.id]))
         .map((r) => ({ id: r.id, userId: r.user_id, amount: r.amount }));
       void t.run(() => t.schedule());
@@ -500,6 +505,7 @@ export class Table {
         this.save();
         const h = this.s.hand!;
         if (h.status === 'betting' && h.toAct === seat.seat) await this.autoAct();
+        else if (h.status === 'locking') await this.afterAction();
         this.broadcast();
         return { waiting: true };
       }
@@ -622,6 +628,34 @@ export class Table {
     await this.afterAction();
   }
 
+  /** A player moves their own cards. Nobody else is told, and nobody can do it for them, admins included. */
+  async arrange(userId: string, handId: string, cards: string[]): Promise<void> {
+    await this.run(() => {
+      const [h, seat] = this.ownHand(userId, handId);
+      byTheRules(() => arrangeCards(h, seat.seat, toCards(cards), Date.now()));
+      this.save();
+      for (const c of this.clients) if (c.user.id === userId) send(c, { t: 'state', ...this.view(userId), events: [] });
+    });
+  }
+
+  /** A player confirms the cards on their screen. From here on they cannot change for this hand. */
+  async lock(userId: string, handId: string, cards: string[]): Promise<void> {
+    await this.run(async () => {
+      const [h, seat] = this.ownHand(userId, handId);
+      byTheRules(() => lockCards(h, seat.seat, toCards(cards), 'player', Date.now()));
+      this.events.push({ k: 'lock', seat: seat.seat });
+      await this.afterAction();
+    });
+  }
+
+  private ownHand(userId: string, handId: string): [Hand, Seat] {
+    const h = this.s.hand;
+    const seat = this.seatOf(userId);
+    if (!h || h.id !== handId) throw new AppError('That hand is over', 409);
+    if (!seat || !h.players.some((p) => p.userId === userId)) throw new AppError('You are not in this hand');
+    return [h, seat];
+  }
+
   /** Act for someone who has run out of time or is leaving: check when it is free, otherwise fold. */
   private async autoAct(): Promise<void> {
     const h = this.s.hand!;
@@ -631,7 +665,12 @@ export class Table {
 
   private async afterAction(): Promise<void> {
     const h = this.s.hand!;
-    if (h.status === 'complete') {
+    if (h.status === 'locking') {
+      if (this.lockKey !== h.id) this.events.push({ k: 'locking' });
+      // Someone on their way out does not hold up the table: their last arrangement is locked as it stands.
+      for (const p of live(h)) if (!p.lock && this.s.seats[p.seat]?.leaving) lockCards(h, p.seat, null, 'automatic', Date.now());
+    }
+    if ((h.status as string) === 'complete') {
       this.events.push({ k: 'win' });
       this.s.handSaved = false;
       this.broadcast();
@@ -674,12 +713,18 @@ export class Table {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'complete', $10, $11, to_timestamp($12 / 1000.0), now())`,
         [h.id, session.id, h.number, h.format, h.structure, h.deckMode, h.sb, h.bb, h.buttonSeat, r.type, r.pots.reduce((s, p) => s + p.amount, 0), next.handStartedAt]);
       await q.query(
-        `INSERT INTO poker.hand_players SELECT $1, x.* FROM jsonb_to_recordset($2::jsonb)
-         AS x(user_id uuid, seat smallint, start_stack int, end_stack int, invested int, won int, folded boolean, shown boolean, hand_names jsonb)`,
+        `INSERT INTO poker.hand_players (hand_id, user_id, seat, start_stack, end_stack, invested, won, folded, shown, hand_names, allocation, locked_at, locked_by)
+         SELECT $1, x.* FROM jsonb_to_recordset($2::jsonb) AS x(user_id uuid, seat smallint, start_stack int, end_stack int, invested int, won int, folded boolean,
+           shown boolean, hand_names jsonb, allocation jsonb, locked_at timestamptz, locked_by text)`,
         [h.id, JSON.stringify(h.players.map((p) => ({
           user_id: p.userId, seat: p.seat, start_stack: p.startStack, end_stack: p.stack, invested: p.total, won: r.payouts[p.seat] ?? 0, folded: p.folded,
           shown: Boolean(r.hands[p.seat]), hand_names: r.hands[p.seat]?.map((x) => (x.note ? `${x.name} (${x.note})` : x.name)) ?? null,
+          allocation: p.lock && allocationByGame(h, p), locked_at: p.lock && new Date(p.lock.at), locked_by: p.lock?.by ?? null,
         })))]);
+      await q.query(
+        `INSERT INTO poker.card_allocations (hand_id, seq, user_id, action, by, cards, at) SELECT $1, x.* FROM jsonb_to_recordset($2::jsonb)
+         AS x(seq smallint, user_id uuid, action text, by text, cards jsonb, at timestamptz)`,
+        [h.id, JSON.stringify(h.allocations.map((a, seq) => ({ seq, user_id: a.userId, action: a.action, by: a.by, cards: a.cards.map(cardStr), at: new Date(a.at) })))]);
       await q.query(
         `INSERT INTO poker.cards SELECT $1, x.* FROM jsonb_to_recordset($2::jsonb)
          AS x(position smallint, card char(2), role text, user_id uuid, board smallint, slot smallint)`, [h.id, JSON.stringify(dealtCards(h))]);
@@ -806,8 +851,27 @@ export class Table {
     if (this.playing && h) {
       if (h.status === 'runout') {
         this.setTimer(1600 * env.pace, async () => {
-          stepRunout(h);
-          this.events.push({ k: h.status === 'runout' ? 'street' : 'showdown' });
+          const now = this.s.hand;
+          if (now?.id !== h.id || now.status !== 'runout') return;
+          stepRunout(now);
+          this.events.push({ k: now.status === 'runout' ? 'street' : 'showdown' });
+          await this.afterAction();
+        });
+        return;
+      }
+      if (h.status === 'locking') {
+        if (this.timer && this.lockKey === h.id) return; // one clock for everybody; a lock does not restart it
+        this.lockKey = h.id;
+        const ms = this.config.lockSeconds * 1000;
+        this.lockEndsAt = Date.now() + ms;
+        this.setTimer(ms + 500, async () => {
+          const now = this.s.hand;
+          if (now?.id !== h.id || now.status !== 'locking') return;
+          for (const p of live(now)) {
+            if (p.lock) continue;
+            lockCards(now, p.seat, null, 'timeout', Date.now());
+            this.events.push({ k: 'lock', seat: p.seat });
+          }
           await this.afterAction();
         });
         return;
@@ -844,6 +908,7 @@ export class Table {
     } else this.nextHandAt = 0;
   }
   private turnKey = '';
+  private lockKey = '';
 
   // ------------------------------------------------------------------ connections and what each person may see
 
@@ -911,11 +976,21 @@ export class Table {
         userId, admin, role: this.members.get(userId)?.role ?? 'player', seat: mine?.seat ?? null,
         legal: h && mine && !this.s.seats[mine.seat]?.leaving ? legalActions(h, mine.seat) : null,
         holding: h && mine && h.players.some((p) => p.userId === userId) ? currentHands(h, mine.seat) : [],
+        ...this.cardControls(h, mine),
         canDeal: Boolean(this.session) && !this.playing && this.ready().length >= 2 && (admin || mine?.seat === s.buttonSeat),
       },
       requests: admin ? this.requests.map((r) => ({ ...r, name: this.name(r.userId) })) : [],
       watching: [...new Set([...this.clients].map((x) => x.user.id))].filter((id) => !this.seatOf(id)).map((id) => this.name(id)),
     };
+  }
+
+  /** What this player may do with their cards right now. */
+  private cardControls(h: Hand | null, mine: Seat | null): { arrange: 'swap' | 'pick' | null; mustLock: boolean } {
+    const p = h && mine && h.status !== 'complete' ? h.players.find((x) => x.userId === mine.userId) : undefined;
+    if (!h || !p || p.folded || p.lock || mine?.leaving) return { arrange: null, mustLock: false };
+    const how = FORMATS[h.format].arrange;
+    const locking = h.status === 'locking';
+    return { arrange: how === 'swap' || (how === 'pick' && locking) ? how : null, mustLock: locking };
   }
 
   private handView(h: Hand, userId: string) {
@@ -926,19 +1001,23 @@ export class Table {
     return {
       id: h.id, number: h.number, format: h.format, formatName: spec.name, structure: h.structure, deckMode: h.deckMode, sb: h.sb, bb: h.bb,
       button: h.buttonSeat, sbSeat: h.sbSeat, bbSeat: h.bbSeat, street: h.street, status: h.status, turnId: h.turnId,
-      boards: spec.boards.map((b, i) => ({ key: b.key, label: b.label, hole: b.hole, slots: b.deal[0] + b.deal[1] + b.deal[2], cards: h.boards[i]!.map(cardStr),
+      oneBoard: Boolean(spec.oneBoard),
+      boards: spec.boards.map((b, i) => ({ key: b.key, label: b.label, hole: b.hole, slots: b.deal[0] + b.deal[1] + b.deal[2], cards: h.boards[boardIndex(h.format, i)]!.map(cardStr),
         target: b.key === 'closest' && h.boards[i]![0] !== undefined ? showNumber(targetNumber(h.boards[i]![0], h.rules.ten)) : null, result: h.result?.boards[i] && { ...h.result.boards[i], cards: h.result.boards[i].cards.map(cardStr) } })),
       pot: done ? h.result!.pots.reduce((n, p) => n + p.amount, 0) : potTotal(h),
       gathered: done ? 0 : potTotal(h) - streetBets,
       pots: done ? h.result!.pots.map((p) => ({ amount: p.amount, eligible: p.eligible })) : pots,
       currentBet: h.currentBet, toAct: h.toAct,
       turnMs: h.toAct === null ? null : Math.max(0, this.turnEndsAt - Date.now()), turnTotalMs: this.config.turnSeconds * 1000,
+      lockMs: h.status === 'locking' ? Math.max(0, this.lockEndsAt - Date.now()) : null, lockTotalMs: this.config.lockSeconds * 1000,
       players: h.players.map((p) => {
         const open = h.result?.hands[p.seat]; // only players who reached the showdown have an entry here
         return {
           seat: p.seat, userId: p.userId, name: p.name, stack: p.stack, committed: done ? 0 : p.committed, total: p.total, folded: p.folded, allIn: p.allIn && !done,
           last: p.lastAction, cardCount: p.hole.length,
-          cards: p.userId === userId || open ? p.hole.map(cardStr) : null,
+          cards: p.userId === userId || open ? (spec.arrange === 'swap' ? p.alloc : p.hole).map(cardStr) : null,
+          pick: spec.arrange === 'pick' && p.alloc.length === 2 && (p.userId === userId || open) ? p.alloc.map(cardStr) : null,
+          locked: Boolean(p.lock), lockedBy: p.lock?.by ?? null,
           hands: open?.map((x) => ({ name: x.name, note: x.note ?? null })) ?? null,
           won: h.result?.payouts[p.seat] ?? 0,
         };
@@ -961,6 +1040,26 @@ function dropIfEmpty(s: State, userId: string): void {
   const i = s.seats.findIndex((x) => x?.userId === userId);
   const inHand = s.hand && s.hand.status !== 'complete' && s.hand.players.some((p) => p.userId === userId);
   if (i >= 0 && !inHand && s.seats[i]!.stack + s.seats[i]!.pending === 0) s.seats[i] = null;
+}
+
+/** The locked cards by game, as the hand record keeps them. */
+function allocationByGame(h: Hand, p: HandPlayer): Record<string, string[]> {
+  return Object.fromEntries(FORMATS[h.format].boards.map((b, i) => [b.key, gameCards(h, p, i).map(cardStr)]));
+}
+function toCards(list: string[]): Card[] {
+  try {
+    return list.map(parseCard);
+  } catch {
+    throw new AppError('Those are not cards');
+  }
+}
+/** Turn a broken rule into a message for the player. */
+function byTheRules(fn: () => void): void {
+  try {
+    fn();
+  } catch (e) {
+    throw e instanceof IllegalAction ? new AppError(e.message) : e;
+  }
 }
 
 /** Every card in dealing order, with who or what it went to. */

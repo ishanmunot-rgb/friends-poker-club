@@ -33,6 +33,13 @@ export function HandHistory({ roomId, sessionId, unit, refresh }: { roomId: stri
 const LABELS: Record<string, { board: string[]; hole: [number, number][] }> = {
   holdem: { board: ["Texas Hold'em"], hole: [[0, 2]] }, omaha: { board: ['Omaha'], hole: [[0, 4]] },
   twotwo: { board: ['Omaha 1', 'Omaha 2', 'Texas'], hole: [[0, 2], [2, 4], [4, 6]] }, worldcup: { board: ['Omaha', 'Closest To', 'Teen Patti'], hole: [[0, 2], [2, 4], [4, 7]] },
+  lines: { board: ['Line 1', 'Line 2', 'Line 3'], hole: [[0, 2], [2, 4], [4, 6]] },
+};
+/** When and how a player's cards were fixed. Hands from before card locking have nothing to say here. */
+const lockText = (p: any): string => {
+  if (!p.locked_at) return '';
+  const at = new Date(p.locked_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true });
+  return p.locked_by === 'player' ? `Locked at ${at}` : p.locked_by === 'timeout' ? `Locked automatically at ${at}, time ran out` : `Locked automatically at ${at}`;
 };
 const STREET: Record<string, string> = { preflop: 'Before the flop', flop: 'Flop', turn: 'Turn', river: 'River', showdown: 'Showdown' };
 const DID: Record<string, string> = { small_blind: 'posts the small blind', big_blind: 'posts the big blind', fold: 'folds', check: 'checks', call: 'calls', bet: 'bets', raise: 'raises to', returned: 'gets back' };
@@ -50,12 +57,14 @@ function HandDetail({ id, unit, onClose }: { id: string; unit: Unit; onClose: ()
       <p className="num text-mute">{GAME[hand.format]}, {money(hand.small_blind, unit)}/{money(hand.big_blind, unit)}, {dateTime(hand.ended_at)}</p>
       {hand.status === 'void' ? <p className="mt-4">This hand was cancelled by an admin. Every chip went back to its owner.</p> : (
         <div className="mt-5 grid gap-6">
+          {hand.format === 'lines' && boards[0]?.length > 0 && <div><p className="mb-1.5 font-[640]">Shared board</p><div className="flex gap-1.5">{boards[0].map((c: string) => <Card key={c} c={c} w={42} four={four} />)}</div></div>}
           {L.board.map((label, b) => {
             const shares = pots.filter((p: any) => p.board === b);
-            return (boards[b]?.length > 0 || shares.length > 0) && (
-              <div key={label}>
-                <p className="mb-1.5 font-[640]" style={{ color: L.board.length > 1 ? TINT[b] : undefined }}>{hand.result_type === 'uncontested' && !boards[b]?.length ? 'No cards on the board' : label}</p>
-                <div className="flex gap-1.5">{(boards[b] ?? []).map((c: string) => <Card key={c} c={c} w={42} four={four} />)}</div>
+            const own = hand.format === 'lines' ? [] : boards[b] ?? []; // the shared board is shown once, above
+            return (own.length > 0 || shares.length > 0) && (
+              <div key={label} className={hand.format === 'lines' ? 'flex items-baseline justify-between gap-4' : ''}>
+                <p className="mb-1.5 font-[640]" style={{ color: L.board.length > 1 ? TINT[b] : undefined }}>{hand.result_type === 'uncontested' && (hand.format === 'lines' || !own.length) ? (boards[0]?.length ? 'Everyone else folded' : 'No cards on the board') : label}</p>
+                <div className="flex gap-1.5">{own.map((c: string) => <Card key={c} c={c} w={42} four={four} />)}</div>
                 {shares.map((s: any) => <p key={s.pot} className="num mt-1.5 text-[15px]">{pots.some((x: any) => x.pot > 0) && <span className="text-mute">{s.pot === 0 ? 'Main pot: ' : `Side pot ${s.pot}: `}</span>}{s.winners.map((w: any) => `${name(w.userId)} ${money(w.amount, unit)}`).join(', ')}</p>)}
               </div>
             );
@@ -63,8 +72,9 @@ function HandDetail({ id, unit, onClose }: { id: string; unit: Unit; onClose: ()
           <ul className="grid gap-4">{players.map((p: any) => (
             <li key={p.user_id} className="border-t border-line pt-3">
               <div className="flex justify-between gap-3"><span className="font-[640]">{p.name}{p.folded && <span className="font-normal text-mute">, folded</span>}</span><span className={`num font-[640] ${p.won - p.invested > 0 ? 'text-win' : p.won - p.invested < 0 ? 'text-loss' : ''}`}>{p.won - p.invested > 0 ? '+' : ''}{money(p.won - p.invested, unit)}</span></div>
-              {p.cards ? <div className="mt-2 flex flex-wrap gap-4">{L.hole.map(([a, z], g) => <div key={g}><div className="flex gap-1">{p.cards.slice(a, z).map((c: string) => <Card key={c} c={c} w={34} four={four} />)}</div>{p.hand_names?.[g] && <p className="mt-1 max-w-32 text-sm leading-tight text-mute">{p.hand_names[g]}</p>}</div>)}</div>
+              {p.cards ? <div className="mt-2 flex flex-wrap gap-4">{L.hole.map(([a, z], g) => <div key={g}><div className="flex gap-1">{p.cards.slice(a, z).map((c: string) => <Card key={c} c={c} w={34} four={four} hit={p.pick?.includes(c)} dim={p.pick && !p.pick.includes(c)} />)}</div>{p.hand_names?.[g] && <p className="mt-1 max-w-32 text-sm leading-tight text-mute">{p.hand_names[g]}</p>}</div>)}</div>
                 : <p className="text-[15px] text-mute">Cards not shown</p>}
+              {lockText(p) && <p className="num mt-1.5 text-sm text-mute">{lockText(p)}</p>}
             </li>))}</ul>
           <div className="grid gap-3">{streets.map((st) => (
             <div key={st}><p className="font-[640]">{STREET[st]}</p>{bets.filter((b: any) => b.street === st).map((b: any) => <p key={b.seq} className="num text-[15px] text-mute">{name(b.user_id)} {DID[b.action]}{['raise'].includes(b.action) ? ` ${money(b.to_total, unit)}` : b.amount > 0 ? ` ${money(b.amount, unit)}` : ''}{b.all_in && b.action !== 'fold' ? ', all-in' : ''}{b.auto ? ' (out of time)' : ''}</p>)}</div>))}</div>

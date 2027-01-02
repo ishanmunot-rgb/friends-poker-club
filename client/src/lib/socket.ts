@@ -4,21 +4,21 @@ import type { Unit } from './format.ts';
 
 export interface Seat { seat: number; userId: string; name: string; avatar: number; online: boolean; stack: number; pending: number; away: boolean; leaving: boolean; waiting: number }
 export interface Board { key: string; label: string; hole: [number, number]; slots: number; cards: string[]; target: string | null; result?: { amount: number; winners: { seat: number; amount: number }[]; handName: string; note: string | null; cards: string[] } }
-export interface HandPlayer { seat: number; userId: string; name: string; stack: number; committed: number; total: number; folded: boolean; allIn: boolean; last: string | null; cardCount: number; cards: string[] | null; hands: { name: string; note: string | null }[] | null; won: number }
+export interface HandPlayer { seat: number; userId: string; name: string; stack: number; committed: number; total: number; folded: boolean; allIn: boolean; last: string | null; cardCount: number; cards: string[] | null; /** Omaha: the two cards that play. */ pick: string[] | null; locked: boolean; lockedBy: string | null; hands: { name: string; note: string | null }[] | null; won: number }
 export interface HandView {
   id: string; number: number; format: string; formatName: string; structure: string; deckMode: string; sb: number; bb: number; button: number; sbSeat: number; bbSeat: number;
-  street: string; status: 'betting' | 'runout' | 'complete'; turnId: number; boards: Board[]; pot: number; gathered: number; pots: { amount: number; eligible: number[] }[]; currentBet: number;
+  street: string; status: 'betting' | 'runout' | 'locking' | 'complete'; oneBoard: boolean; lockMs: number | null; lockTotalMs: number; turnId: number; boards: Board[]; pot: number; gathered: number; pots: { amount: number; eligible: number[] }[]; currentBet: number;
   toAct: number | null; turnMs: number | null; turnTotalMs: number; players: HandPlayer[]; result: { type: 'uncontested' | 'showdown' } | null;
 }
 export interface Legal { check: boolean; call: number; raise: { min: number; max: number; isBet: boolean; fixed: boolean } | null; allIn: boolean }
 export interface Config {
   format: string; structure: string; deckMode: string; tenRule: string; smallBlind: number; bigBlind: number; startingStack: number; minBuyIn: number; maxBuyIn: number; rebuyLimit: number | null; allowAddOns: boolean;
-  approveBuyIns: boolean; maxPlayers: number; turnSeconds: number; sessionMinutes: number; autoDeal: boolean; dealerRotation: string; unit: Unit;
+  approveBuyIns: boolean; maxPlayers: number; turnSeconds: number; lockSeconds: number; sessionMinutes: number; autoDeal: boolean; dealerRotation: string; unit: Unit;
 }
 export interface TableState {
   room: { id: string; name: string }; config: Config; session: { id: string; number: number; startedAt: number; endsAt: number | null; timeUp: boolean; closing: boolean } | null; paused: boolean; button: number;
   seats: (Seat | null)[]; hand: HandView | null; nextHandIn: number | null;
-  you: { userId: string; admin: boolean; role: string; seat: number | null; legal: Legal | null; holding: (string | null)[]; canDeal: boolean };
+  you: { userId: string; admin: boolean; role: string; seat: number | null; legal: Legal | null; holding: (string | null)[]; arrange: 'swap' | 'pick' | null; mustLock: boolean; canDeal: boolean };
   requests: { id: string; userId: string; amount: number; name: string }[]; watching: string[]; events: { k: string; seat?: number; amount?: number; text?: string }[];
   /** When this update arrived, to turn "ms left" into a local deadline. */
   at: number;

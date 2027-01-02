@@ -106,13 +106,23 @@ class Person {
   /** Look at every message as a cheat would: nothing in it may reveal a card this person should not know. */
   private inspect(m: any, raw: string): void {
     if (/"(deck|burns|deckPos|hole_cards)":\s*\[/.test(raw)) this.leaks.push('deck or burn cards sent');
+    if (/"(allocations|alloc)":/.test(raw)) this.leaks.push('card arrangements sent');
     for (const p of m.hand?.players ?? []) {
+      if (p.userId !== this.id && p.pick !== null && m.hand.result?.type !== 'showdown') this.leaks.push(`${p.name}'s Omaha choice`);
       if (p.userId === this.id || p.cards === null) continue;
       if (m.hand.result?.type !== 'showdown' || p.folded) this.leaks.push(`${p.name}'s cards at ${m.hand.street}`);
     }
   }
   takeTurn(): void {
     const { hand, you } = this.state;
+    if (you.mustLock && this.ws && this.locks) {
+      if (this.acted === `${hand.id}:lock`) return;
+      this.acted = `${hand.id}:lock`;
+      this.send({ t: 'lock', handId: hand.id, cards: this.choose() }).catch((e) => this.errors.push(e.message));
+      return;
+    }
+    // Move cards around now and then while the hand is being played.
+    if (you.arrange === 'swap' && this.locks && Math.random() < 0.15) this.send({ t: 'arrange', handId: hand.id, cards: this.choose() }).catch((e) => /locked|over|folded/.test(e.message) || this.errors.push(e.message));
     if (!you.legal || !this.ws) return;
     const turn = `${hand.id}:${hand.turnId}`;
     if (this.acted === turn) return;
@@ -128,6 +138,14 @@ class Person {
       else move = [l.check ? 'check' : 'call'];
     }
     this.send({ t: 'act', turnId: hand.turnId, type: move[0], amount: move[1] }).catch((e) => this.errors.push(e.message));
+  }
+  /** Set to false for a person who never confirms their cards. */
+  locks = true;
+  get mine(): any { return this.state.hand.players.find((p: any) => p.userId === this.id); }
+  /** A random valid allocation: two cards in Omaha, otherwise all of them in some order. */
+  choose(): string[] {
+    const cards = [...this.mine.cards].sort(() => Math.random() - 0.5);
+    return this.state.hand.format === 'omaha' ? cards.slice(0, 2) : cards;
   }
   get seat(): any { return this.state?.seats.find((s: any) => s?.userId === this.id) ?? null; }
 }
@@ -204,7 +222,7 @@ describe('accounts and rooms', () => {
 
 describe('four friends playing on separate connections', () => {
   for (const [format, config] of [
-    ['holdem', { structure: 'NL' }], ['omaha', { structure: 'PL' }], ['twotwo', { structure: 'NL' }], ['worldcup', { structure: 'PL' }],
+    ['holdem', { structure: 'NL' }], ['omaha', { structure: 'PL' }], ['twotwo', { structure: 'NL' }], ['worldcup', { structure: 'PL' }], ['lines', { structure: 'NL' }],
   ] as const) {
     test(`${format}: 40 hands, private cards stay private, every chip accounted for`, { timeout: 120_000 }, async () => {
       const people = await group('Asha', 'Bilal', 'Chitra', 'Dev');
@@ -216,7 +234,7 @@ describe('four friends playing on separate connections', () => {
       }
       people.forEach((p) => { p.bot = true; p.takeTurn(); });
       const host = people[0]!;
-      const hole = { holdem: 2, omaha: 4, twotwo: 6, worldcup: 7 }[format];
+      const hole = { holdem: 2, omaha: 4, twotwo: 6, worldcup: 7, lines: 6 }[format];
       await until(async () => {
         for (const p of people) {
           const s = p.seat;
@@ -232,7 +250,7 @@ describe('four friends playing on separate connections', () => {
         const me = p.state.hand.players.find((x: any) => x.userId === p.id);
         if (me) assert.equal(me.cards.length, hole);
       }
-      assert.deepEqual(host.state.hand.boards.map((b: any) => b.slots), { holdem: [5], omaha: [5], twotwo: [5, 5, 5], worldcup: [5, 1, 2] }[format]);
+      assert.deepEqual(host.state.hand.boards.map((b: any) => b.slots), { holdem: [5], omaha: [5], twotwo: [5, 5, 5], worldcup: [5, 1, 2], lines: [5, 5, 5] }[format]);
 
       await host.api('POST', `/rooms/${roomId}/session/close`);
       await until(() => host.state.session === null, 'the session to close');
@@ -249,6 +267,21 @@ describe('four friends playing on separate connections', () => {
       assert.equal(d.hand.format, format);
       for (const p of d.players) if (!p.shown && p.user_id !== people[1]!.id) assert.equal(p.cards, null, 'history hides folded cards');
       assert.equal(d.pots.reduce((s: number, x: any) => s + x.amount, 0), d.hand.pot);
+      // Every showdown in the history has each player's locked cards, when they were locked, and how.
+      let shown = 0;
+      for (const { id, result_type } of hands) {
+        const x = await host.api('GET', `/hands/${id}`);
+        for (const p of x.players) {
+          assert.equal('allocation' in p, false);
+          if (result_type !== 'showdown' || p.folded) { assert.equal(p.locked_at, null); continue; }
+          shown++;
+          assert.equal(p.locked_by, format === 'holdem' ? 'automatic' : 'player');
+          assert.ok(Date.parse(p.locked_at) <= Date.parse(x.hand.ended_at) + 50);
+          assert.equal(new Set(p.cards).size, hole);
+          if (format === 'omaha') assert.ok(p.pick.length === 2 && p.pick.every((c: string) => p.cards.includes(c)));
+        }
+      }
+      assert.ok(shown > 10, `only ${shown} showdowns`);
       closeAll(people);
     });
   }
@@ -264,6 +297,105 @@ describe('four friends playing on separate connections', () => {
     await assert.rejects(people[4]!.send({ t: 'sit', seat: 4, amount: 1000, key: key() }), /not available/);
     await people[4]!.send({ t: 'chat', body: 'Dealer, save me a seat' });
     await until(() => people[0]!.chat.length === 1, 'chat');
+    closeAll(people);
+  });
+});
+
+describe('locking cards before the showdown', () => {
+  /** Sit everyone down, deal one hand and check it to the river. */
+  async function toTheLock(people: Person[], format: string, config: object = {}): Promise<string> {
+    const roomId = await room(people, { format, structure: format === 'omaha' ? 'PL' : 'NL', autoDeal: false, ...config });
+    for (const [i, p] of people.entries()) await p.send({ t: 'sit', seat: i, amount: 1000, key: key() });
+    people.forEach((p) => { p.bot = true; p.locks = false; p.play = (s) => (s.you.legal.check ? ['check'] : ['call']); });
+    await people[0]!.send({ t: 'deal' });
+    await until(() => people.every((p) => p.state.hand?.status === 'locking'), 'the lock');
+    return roomId;
+  }
+
+  for (const format of ['omaha', 'twotwo', 'worldcup', 'lines'] as const) {
+    test(`${format}: review, lock, LOCKED status, and no way to change afterwards`, { timeout: 30_000 }, async () => {
+      const people = await group('Host', 'Asha', 'Ravi');
+      const [host, asha, ravi] = people as [Person, Person, Person];
+      const roomId = await toTheLock(people, format);
+      const handId = host.state.hand.id;
+      for (const p of people) {
+        assert.equal(p.state.you.mustLock, true);
+        assert.ok(p.state.hand.lockMs > 25_000 && p.state.hand.lockTotalMs === 30_000, 'the timer is 30 seconds unless the room changes it');
+      }
+      // Another player's cards, a card twice and too few cards are refused.
+      const cards = asha.choose();
+      for (const bad of [cards.slice(1), [...cards.slice(1), cards[1]!], [...cards.slice(1), ravi.mine.cards[0]], [...cards.slice(1), 'Zz']]) {
+        await assert.rejects(asha.send({ t: 'lock', handId, cards: bad }), /cards/i);
+      }
+      // Moving cards is private: nobody else hears about it.
+      const seen = [host.seen, ravi.seen];
+      await asha.send({ t: 'arrange', handId, cards });
+      await sleep(80);
+      assert.deepEqual([host.seen, ravi.seen], seen);
+      assert.deepEqual(format === 'omaha' ? asha.mine.pick : asha.mine.cards, cards);
+
+      await asha.send({ t: 'lock', handId, cards });
+      await until(() => host.state.hand.players.find((p: any) => p.userId === asha.id).locked, 'the LOCKED status');
+      assert.equal(host.state.hand.status, 'locking');
+      assert.equal(asha.state.you.arrange, null);
+      await assert.rejects(asha.send({ t: 'arrange', handId, cards: [...cards].reverse() }), /locked for this hand/);
+      await assert.rejects(asha.send({ t: 'lock', handId, cards: [...cards].reverse() }), /locked for this hand/);
+      // An admin has no way to touch someone else's cards: the message only ever acts on the sender.
+      const ashaNow = JSON.stringify(asha.mine);
+      await host.send({ t: 'lock', handId, cards: host.choose(), userId: ravi.id, seat: 2 } as object);
+      assert.equal(host.mine.locked, true);
+      assert.equal(ravi.mine.locked, false);
+      assert.equal(JSON.stringify(asha.mine), ashaNow);
+
+      await ravi.send({ t: 'lock', handId, cards: ravi.choose() });
+      await until(() => host.state.hand.status === 'complete', 'the showdown');
+      await assert.rejects(asha.send({ t: 'arrange', handId, cards }), /locked|over/);
+      assert.deepEqual(people.flatMap((p) => p.leaks), []);
+      await until(async () => (await host.api('GET', `/rooms/${roomId}/hands`)).hands.length, 'the hand record');
+      const saved = (await ravi.api('GET', `/hands/${handId}`)).players.find((p: any) => p.user_id === asha.id);
+      assert.deepEqual(format === 'omaha' ? saved.pick : saved.cards, cards);
+      assert.equal(saved.locked_by, 'player');
+      closeAll(people);
+    });
+  }
+
+  test('time runs out: the last arrangement is locked, also for someone who dropped off', { timeout: 40_000 }, async () => {
+    const people = await group('Host', 'Asha', 'Ravi');
+    const [host, asha, ravi] = people as [Person, Person, Person];
+    await toTheLock(people, 'lines', { lockSeconds: 10 });
+    const handId = host.state.hand.id;
+    const order = asha.choose();
+    await asha.send({ t: 'arrange', handId, cards: order });
+    const dealt = [...ravi.mine.cards];
+    asha.ws!.terminate();
+    await host.send({ t: 'lock', handId, cards: host.choose() });
+    assert.equal(host.state.hand.status, 'locking', 'the table waits for the others');
+    await until(() => host.state.hand.status === 'complete', 'the timer', 13_000);
+    const of = (p: Person) => host.state.hand.players.find((x: any) => x.userId === p.id);
+    assert.deepEqual([of(asha).cards, of(asha).lockedBy], [order, 'timeout']);
+    assert.deepEqual([of(ravi).cards, of(ravi).lockedBy], [dealt, 'timeout']);
+    assert.equal(of(host).lockedBy, 'player');
+    closeAll(people);
+  });
+
+  test('leaving during the lock fixes the cards as they stand, and a cancelled hand still returns every chip', async () => {
+    const people = await group('Host', 'Asha');
+    const [host, asha] = people as [Person, Person];
+    const roomId = await toTheLock(people, 'twotwo');
+    const order = asha.choose();
+    await asha.send({ t: 'arrange', handId: host.state.hand.id, cards: order });
+    assert.equal((await asha.send({ t: 'stand' })).waiting, true);
+    await until(() => host.state.hand.players.find((p: any) => p.userId === asha.id).locked, 'the automatic lock');
+    await host.send({ t: 'lock', handId: host.state.hand.id, cards: host.choose() });
+    await until(() => !asha.seat && host.state.hand.status === 'complete', 'the cash-out');
+    assert.deepEqual(host.state.hand.players.find((p: any) => p.userId === asha.id).cards, order);
+    await asha.send({ t: 'sit', seat: 1, amount: 1000, key: key() });
+    const before = people.map((p) => p.seat.stack);
+    await host.send({ t: 'deal' });
+    await until(() => host.state.hand.status === 'locking', 'the next lock');
+    await host.api('POST', `/rooms/${roomId}/session/cancel-hand`, { reason: 'Misdeal' });
+    await until(() => !host.state.hand, 'the hand to go');
+    assert.deepEqual(people.map((p) => p.seat.stack), before);
     closeAll(people);
   });
 });
@@ -442,6 +574,31 @@ describe('dropped connections and restarts', () => {
       closeAll(people);
     });
   }
+
+  test('a restart during the lock keeps who has locked and every arrangement', { timeout: 60_000 }, async () => {
+    const people = await group('Host', 'Asha', 'Ravi');
+    const [host, asha, ravi] = people as [Person, Person, Person];
+    const roomId = await room(people, { format: 'worldcup', autoDeal: false });
+    for (const [i, p] of people.entries()) await p.send({ t: 'sit', seat: i, amount: 1000, key: key() });
+    people.forEach((p) => { p.bot = true; p.locks = false; p.play = (s) => (s.you.legal.check ? ['check'] : ['call']); });
+    await host.send({ t: 'deal' });
+    await until(() => people.every((p) => p.state.hand?.status === 'locking'), 'the lock');
+    const handId = host.state.hand.id;
+    await host.send({ t: 'lock', handId, cards: host.choose() });
+    const order = asha.choose();
+    await asha.send({ t: 'arrange', handId, cards: order });
+    await sleep(150);
+    await stop('SIGKILL');
+    await boot();
+    for (const p of people) { p.state = null; await p.connect(roomId); }
+    assert.equal(host.mine.locked, true);
+    assert.deepEqual(asha.mine.cards, order);
+    await assert.rejects(host.send({ t: 'arrange', handId, cards: host.choose() }), /locked for this hand/);
+    await asha.send({ t: 'lock', handId, cards: order });
+    await ravi.send({ t: 'lock', handId, cards: ravi.choose() });
+    await until(() => host.state.hand.status === 'complete', 'the showdown');
+    closeAll(people);
+  });
 
   test('an update starts the new server first, and it waits for the old one to hand over', { timeout: 60_000, skip: !process.env.TEST_DATABASE_URL }, async () => {
     const people = await group('Host', 'Asha');

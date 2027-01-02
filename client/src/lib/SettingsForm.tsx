@@ -5,10 +5,10 @@ import { Field, Form, NumberField, Toggle } from './ui.tsx';
 
 export const START: Config = {
   format: 'holdem', structure: 'NL', deckMode: 'standard', tenRule: 'ten', smallBlind: 10, bigBlind: 20, startingStack: 2000, minBuyIn: 1000, maxBuyIn: 5000, rebuyLimit: null, allowAddOns: true,
-  approveBuyIns: true, maxPlayers: 6, turnSeconds: 30, sessionMinutes: 0, autoDeal: true, dealerRotation: 'clockwise', unit: 'chips',
+  approveBuyIns: true, maxPlayers: 6, turnSeconds: 30, lockSeconds: 30, sessionMinutes: 0, autoDeal: true, dealerRotation: 'clockwise', unit: 'chips',
 };
 /** Cards needed per player, shared cards, and normal burns per street. The server checks this again. */
-const DECK: Record<string, [number, number, number]> = { holdem: [2, 5, 1], omaha: [4, 5, 1], twotwo: [6, 15, 3], worldcup: [7, 8, 1] };
+const DECK: Record<string, [number, number, number]> = { holdem: [2, 5, 1], omaha: [4, 5, 1], twotwo: [6, 15, 3], worldcup: [7, 8, 1], lines: [6, 5, 1] };
 export function seatLimit(format: string, mode: string) {
   const [own, shared, burns] = DECK[format]!;
   const b = mode === 'no-burn' ? 0 : mode === 'single-burn' ? 1 : burns;
@@ -87,6 +87,7 @@ export function SettingsForm({ value, busy, submit, onSubmit, children }: { valu
         <h3 className="text-xl">Pace</h3>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Time per turn"><select className="field" value={c.turnSeconds} onChange={(e) => up({ turnSeconds: Number(e.target.value) })}>{[10, 15, 20, 30, 45, 60, 90, 120, 180].map((s) => <option key={s} value={s}>{s} seconds</option>)}</select></Field>
+          <Field label="Time to lock cards" hint="After the river betting"><select className="field" value={c.lockSeconds} onChange={(e) => up({ lockSeconds: Number(e.target.value) })}>{[10, 15, 20, 30, 45, 60, 90, 120, 180].map((s) => <option key={s} value={s}>{s} seconds</option>)}</select></Field>
           <Field label="Session length"><select className="field" value={c.sessionMinutes} onChange={(e) => up({ sessionMinutes: Number(e.target.value) })}>{[0, 60, 90, 120, 180, 240, 300, 360, 480].map((m) => <option key={m} value={m}>{m ? `${m / 60} ${m === 60 ? 'hour' : 'hours'}` : 'No limit'}</option>)}</select></Field>
           <Field label="Dealer button"><select className="field" value={c.dealerRotation} onChange={(e) => up({ dealerRotation: e.target.value })}><option value="clockwise">Moves clockwise</option><option value="random">Random each hand</option><option value="fixed">Stays put</option></select></Field>
         </div>

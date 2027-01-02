@@ -1,11 +1,26 @@
 import type { Card } from './cards.ts';
 import type { ClosestRules } from './closest.ts';
 import type { HandRank } from './evaluator.ts';
-import { burnsPerStreet, cardsNeeded, FORMATS, maxPlayers, type DeckMode, type Format, type Structure } from './formats.ts';
+import { bestExactlyTwo } from './evaluator.ts';
+import { boardIndex, burnsPerStreet, cardsNeeded, dealtBoards, FORMATS, maxPlayers, type DeckMode, type Format, type Structure } from './formats.ts';
 import { buildPots, splitEven } from './pots.ts';
 
 export type Street = 'preflop' | 'flop' | 'turn' | 'river' | 'showdown';
 export type ActionType = 'fold' | 'check' | 'call' | 'bet' | 'raise' | 'allin';
+
+/** When a player's cards were fixed for the showdown, and what fixed them. */
+export interface CardLock {
+  at: number;
+  by: 'player' | 'timeout' | 'automatic';
+}
+export interface AllocationEvent {
+  seat: number;
+  userId: string;
+  at: number;
+  action: 'arranged' | 'locked';
+  by: CardLock['by'];
+  cards: Card[];
+}
 
 export interface HandPlayer {
   seat: number;
@@ -13,7 +28,14 @@ export interface HandPlayer {
   name: string;
   startStack: number;
   stack: number;
+  /** As dealt. Never changes. */
   hole: Card[];
+  /**
+   * The player's last valid allocation. Where cards can be swapped it is all of them in order, and each game reads its
+   * own places. In Omaha it is the two cards that play, empty until the river betting is over.
+   */
+  alloc: Card[];
+  lock: CardLock | null;
   /** Chips put in on this street. */
   committed: number;
   /** Chips put in over the whole hand. */
@@ -84,7 +106,8 @@ export interface Hand {
   burns: Card[];
   boards: Card[][];
   street: Street;
-  status: 'betting' | 'runout' | 'complete';
+  /** locking: the betting is over and everyone still in confirms their cards before the showdown. */
+  status: 'betting' | 'runout' | 'locking' | 'complete';
   players: HandPlayer[];
   currentBet: number;
   minRaise: number;
@@ -93,6 +116,8 @@ export interface Hand {
   /** Goes up with every decision, so a repeated or late click can never act twice. */
   turnId: number;
   log: LoggedAction[];
+  /** Every change and lock of private cards, in order. */
+  allocations: AllocationEvent[];
   result: HandResult | null;
 }
 
@@ -126,15 +151,15 @@ export function createHand(o: NewHand): Hand {
   const players: HandPlayer[] = [...o.players]
     .sort((a, b) => a.seat - b.seat)
     .map((p) => ({
-      seat: p.seat, userId: p.userId, name: p.name, startStack: p.stack, stack: p.stack, hole: [],
+      seat: p.seat, userId: p.userId, name: p.name, startStack: p.stack, stack: p.stack, hole: [], alloc: [], lock: null,
       committed: 0, total: 0, folded: false, allIn: false, acted: false, actedAt: 0, lastAction: null,
     }));
 
   const h: Hand = {
     id: o.id, number: o.number, format: o.format, structure: o.structure, deckMode: o.deckMode, rules: o.rules ?? { ten: 'ten' }, sb: o.sb, bb: o.bb,
     buttonSeat: o.buttonSeat, sbSeat: -1, bbSeat: -1, deck: [...o.deck], deckPos: 0, burns: [],
-    boards: spec.boards.map(() => []), street: 'preflop', status: 'betting', players, currentBet: 0,
-    minRaise: o.bb, betsThisStreet: 0, toAct: null, turnId: 0, log: [], result: null,
+    boards: dealtBoards(o.format).map(() => []), street: 'preflop', status: 'betting', players, currentBet: 0,
+    minRaise: o.bb, betsThisStreet: 0, toAct: null, turnId: 0, log: [], allocations: [], result: null,
   };
   if (!players.some((p) => p.seat === o.buttonSeat)) throw new Error('The button must be on a player in the hand');
 
@@ -147,6 +172,7 @@ export function createHand(o: NewHand): Hand {
   // Deal one card at a time, starting left of the button.
   const order = clockwiseFrom(h, o.buttonSeat);
   for (let c = 0; c < spec.holeCards; c++) for (const p of order) p.hole.push(draw(h));
+  if (spec.arrange === 'swap') for (const p of players) p.alloc = [...p.hole];
 
   post(h, first, o.sb, 'small_blind');
   post(h, second, o.bb, 'big_blind');
@@ -324,7 +350,7 @@ function moveOn(h: Hand, seat: number): void {
   }
   returnUncalled(h);
   if (h.street === 'river') {
-    finishShowdown(h);
+    startLocking(h);
     return;
   }
   if (h.players.filter(canBet).length <= 1) {
@@ -338,7 +364,7 @@ function moveOn(h: Hand, seat: number): void {
 /** With everyone all-in, deal the next street. The table calls this on a timer so players can watch. */
 export function stepRunout(h: Hand): void {
   if (h.status !== 'runout') return;
-  if (h.street === 'river') finishShowdown(h);
+  if (h.street === 'river') startLocking(h);
   else nextStreet(h);
 }
 
@@ -346,7 +372,7 @@ function nextStreet(h: Hand): void {
   h.street = h.street === 'preflop' ? 'flop' : h.street === 'flop' ? 'turn' : 'river';
   const step = h.street === 'flop' ? 0 : h.street === 'turn' ? 1 : 2;
   const burns = burnsPerStreet(h.format, h.deckMode);
-  FORMATS[h.format].boards.forEach((spec, i) => {
+  dealtBoards(h.format).forEach((spec, i) => {
     if (i < burns) h.burns.push(draw(h));
     for (let c = 0; c < spec.deal[step]; c++) h.boards[i]!.push(draw(h));
   });
@@ -374,6 +400,97 @@ function returnUncalled(h: Hand): void {
   h.log.push({ street: h.street, seat: top.seat, userId: top.userId, type: 'returned', amount: extra, to: top.committed, allIn: false });
 }
 
+// ---------------------------------------------------------------------- allocating and locking private cards
+
+const sameCards = (a: Card[], b: Card[]): boolean => a.length === b.length && new Set(a).size === a.length && a.every((c) => b.includes(c));
+
+/** The private cards a player brings to one game. */
+export function gameCards(h: Hand, p: HandPlayer, game: number): Card[] {
+  const spec = FORMATS[h.format];
+  if (spec.arrange === 'none') return p.hole;
+  if (spec.arrange === 'pick') return p.alloc.length === 2 ? p.alloc : p.hole;
+  return p.alloc.slice(...spec.boards[game]!.hole);
+}
+
+/** Why this is not an allowed allocation of the player's own cards, or null when it is. */
+export function allocationProblem(h: Hand, p: HandPlayer, cards: Card[]): string | null {
+  const spec = FORMATS[h.format];
+  if (spec.arrange === 'pick') {
+    if (cards.length !== 2 || cards[0] === cards[1]) return 'Choose exactly two of your cards';
+    return cards.every((c) => p.hole.includes(c)) ? null : 'You can only use your own cards';
+  }
+  if (spec.arrange === 'swap') return sameCards(cards, p.hole) ? null : 'Use each of your cards exactly once';
+  return sameCards(cards, p.hole) ? null : 'These cards cannot be changed';
+}
+
+/** What is used when a player has made no valid choice: the best two in Omaha, otherwise the cards as dealt. */
+function defaultAllocation(h: Hand, p: HandPlayer): Card[] {
+  if (FORMATS[h.format].arrange !== 'pick') return [...p.hole];
+  return bestExactlyTwo(p.hole, h.boards[0]!)!.cards.filter((c) => p.hole.includes(c));
+}
+
+const openCards = (h: Hand, seat: number): HandPlayer => {
+  const p = at(h, seat);
+  if (p.folded) throw new IllegalAction('You have folded this hand');
+  if (p.lock || h.status === 'complete') throw new IllegalAction('Your cards are locked for this hand');
+  return p;
+};
+
+/** Save a player's latest arrangement. Allowed until they lock. */
+export function arrangeCards(h: Hand, seat: number, cards: Card[], now: number): void {
+  const p = openCards(h, seat);
+  const { arrange } = FORMATS[h.format];
+  if (arrange === 'none') throw new IllegalAction("Hold'em cards cannot be changed");
+  if (arrange === 'pick' && h.status !== 'locking') throw new IllegalAction('You choose your two cards after the river betting');
+  const problem = allocationProblem(h, p, cards);
+  if (problem) throw new IllegalAction(problem);
+  if (p.alloc.length === cards.length && p.alloc.every((c, i) => c === cards[i])) return;
+  p.alloc = [...cards];
+  const mine = h.allocations.filter((e) => e.seat === seat);
+  // Someone who keeps shuffling cards for fun must not grow the record without end.
+  if (mine.length >= 100) h.allocations.splice(h.allocations.indexOf(mine[mine.length - 1]!), 1);
+  h.allocations.push({ seat, userId: p.userId, at: now, action: 'arranged', by: 'player', cards: [...cards] });
+}
+
+/** Fix a player's cards for the showdown. With `cards`, exactly those are locked; without, their last valid allocation. */
+export function lockCards(h: Hand, seat: number, cards: Card[] | null, by: CardLock['by'], now: number): void {
+  const p = openCards(h, seat);
+  if (h.status !== 'locking') throw new IllegalAction('Cards are locked after the river betting');
+  if (cards) {
+    const problem = allocationProblem(h, p, cards);
+    if (problem) throw new IllegalAction(problem);
+    p.alloc = [...cards];
+  }
+  setLock(h, p, by, now);
+  if (live(h).every((q) => q.lock)) finishShowdown(h);
+}
+
+function setLock(h: Hand, p: HandPlayer, by: CardLock['by'], now: number): void {
+  if (allocationProblem(h, p, p.alloc)) p.alloc = defaultAllocation(h, p);
+  p.lock = { at: now, by };
+  h.allocations.push({ seat: p.seat, userId: p.userId, at: now, action: 'locked', by, cards: [...p.alloc] });
+}
+
+/** The betting is over. Hold'em cards lock by themselves; everywhere else each player confirms theirs first. */
+function startLocking(h: Hand): void {
+  if (FORMATS[h.format].arrange === 'none') {
+    for (const p of live(h)) setLock(h, p, 'automatic', Date.now());
+    finishShowdown(h);
+    return;
+  }
+  h.status = 'locking';
+  for (const p of live(h)) if (allocationProblem(h, p, p.alloc)) p.alloc = defaultAllocation(h, p);
+}
+
+/** Fill in what hands saved by an earlier version of the app did not record. */
+export function upgradeHand(h: Hand): void {
+  h.allocations ??= [];
+  for (const p of h.players) {
+    p.alloc ??= FORMATS[h.format].arrange === 'swap' ? [...p.hole] : [];
+    p.lock ??= null;
+  }
+}
+
 function finishUncontested(h: Hand): void {
   const winner = live(h)[0]!;
   const amount = potTotal(h);
@@ -392,7 +509,8 @@ function finishShowdown(h: Hand): void {
   const spec = FORMATS[h.format];
   const ranks = new Map<number, HandRank[]>();
   for (const p of live(h)) {
-    ranks.set(p.seat, spec.boards.map((b, i) => b.rank(p.hole.slice(...b.hole), h.boards[i]!, h.rules)!));
+    if (!p.lock || allocationProblem(h, p, p.alloc)) throw new Error('A hand reached the showdown before its cards were locked');
+    ranks.set(p.seat, spec.boards.map((b, i) => b.rank(gameCards(h, p, i), h.boards[boardIndex(h.format, i)]!, h.rules)!));
   }
   // Odd chips go to the winner closest to the left of the button.
   const order = clockwiseFrom(h, h.buttonSeat).map((p) => p.seat);
@@ -442,5 +560,5 @@ function finishShowdown(h: Hand): void {
 export function currentHands(h: Hand, seat: number): (string | null)[] {
   const p = h.players.find((q) => q.seat === seat);
   if (!p || p.folded) return [];
-  return FORMATS[h.format].boards.map((b, i) => b.rank(p.hole.slice(...b.hole), h.boards[i]!, h.rules)?.name ?? null);
+  return FORMATS[h.format].boards.map((b, i) => b.rank(gameCards(h, p, i), h.boards[boardIndex(h.format, i)]!, h.rules)?.name ?? null);
 }

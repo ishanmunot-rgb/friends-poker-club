@@ -10,13 +10,25 @@ Private poker rooms for a group of friends, played on phones and computers throu
 | Pot-Limit Omaha | 4, exactly 2 play | 5 | 9 |
 | 2-2 Texas | 6: two each for Omaha 1, Omaha 2 and Texas | three boards of 5 | 4, or 5 with one burn per street, or 6 with no burn cards |
 | World Cup | 7: two for Omaha, two for Closest To, three for Teen Patti | 5 Omaha, 1 target, 2 jokers | 5, or 6 with no burn cards |
+| 3 Poker Lines | 6: two for each line | one board of 5, shared by all three lines | 7 |
 
 Every game uses one 52-card deck, one pot and one betting round per street. The three-game formats divide the main pot and each side pot into thirds.
+
+### Locking cards
+
+After the river betting, everyone still in the hand reviews their cards and locks them. The showdown starts when all of them have locked.
+
+- **Hold'em** locks by itself.
+- **Omaha**: each player chooses the two cards that play. The best two are marked to begin with.
+- **2-2 Texas, World Cup and 3 Poker Lines**: players swap cards between games or lines at any time from the deal until they lock.
+- The room sets the time to lock, 30 seconds unless changed. When it runs out, each player's last arrangement is locked as it stands. That covers players who have lost their connection.
+- The server checks every arrangement and only accepts one from the player who holds the cards. Admins have no way to change or see them.
+- `poker.hand_players` keeps the locked cards, the time and what locked them. `poker.card_allocations` keeps every change and lock, and its rows cannot be edited or deleted.
 
 ### Rules the app applies
 
 - **Rounding.** Chips are whole numbers. When a pot does not divide by three, the spare chips go to the first games in order. When a share does not divide between tied players, the spare chip goes to the winner nearest the dealer's left.
-- **2-2 Texas.** All three boards, the Texas one included, use exactly two private cards and three from the board.
+- **2-2 Texas and 3 Poker Lines.** Every board and line uses exactly two private cards and three from the board, the Texas one included.
 - **Closest To.** The target card is the first digit and the two private cards fill the other two in the best order. Ace is 1, jack, queen and king are 0. A ten counts as 10 (target 1110) or as 0, set per room.
 - **Teen Patti.** Trail, pure sequence, sequence, color, pair, high card. A-K-Q is the best sequence, then A-2-3. Any card with the rank of a joker is wild.
 - **Short all-ins.** An all-in smaller than a full raise does not let players who already acted raise again.

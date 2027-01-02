@@ -30,7 +30,7 @@ export function PlayPick() {
   );
 }
 
-const SOUND: Record<string, string> = { deal: 'deal', street: 'street', call: 'chips', bet: 'chips', raise: 'chips', allin: 'chips', check: 'check', fold: 'fold', win: 'win', chips: 'chips' };
+const SOUND: Record<string, string> = { deal: 'deal', street: 'street', call: 'chips', bet: 'chips', raise: 'chips', allin: 'chips', check: 'check', fold: 'fold', win: 'win', chips: 'chips', lock: 'check' };
 type Panel = 'chat' | 'ledger' | 'hands';
 
 export function Play() {
@@ -55,7 +55,7 @@ export function Play() {
       if (e.k === 'request') play('chat');
     }
     const h = state.hand;
-    const key = state.you.legal && h ? `${h.id}:${h.turnId}` : '';
+    const key = state.you.legal && h ? `${h.id}:${h.turnId}` : state.you.mustLock && h ? `${h.id}:lock` : '';
     if (key && key !== mine.current) {
       play('turn');
       if (getPrefs().sound && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(120);
@@ -64,11 +64,12 @@ export function Play() {
   }, [state?.at]);
   useEffect(() => {
     const h = state?.hand;
-    if (!state?.you.legal || !h?.turnMs) return;
-    const left = h.turnMs - (Date.now() - state.at);
+    const ms = state?.you.legal ? h?.turnMs : state?.you.mustLock ? h?.lockMs : null;
+    if (!state || !ms) return;
+    const left = ms - (Date.now() - state.at);
     const t = [5, 4, 3, 2, 1].filter((s) => left > s * 1000).map((s) => setTimeout(() => play('tick'), left - s * 1000));
     return () => t.forEach(clearTimeout);
-  }, [state?.hand?.id, state?.hand?.turnId, Boolean(state?.you.legal)]);
+  }, [state?.hand?.id, state?.hand?.turnId, Boolean(state?.you.legal), Boolean(state?.you.mustLock)]);
   const last = chat.at(-1)?.id ?? 0;
   const chatOpen = panel === 'chat' || (desktop && (panel ?? 'chat') === 'chat');
   const first = useRef(true);

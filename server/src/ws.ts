@@ -7,9 +7,12 @@ import { getTable, type Client, type Table } from './table.ts';
 
 const key = z.string().min(8).max(80);
 const amount = z.number().int();
+const cards = z.array(z.string().max(2)).max(7);
 const message = z.discriminatedUnion('t', [
   z.object({ t: z.literal('join'), id: z.number(), roomId: z.uuid() }),
   z.object({ t: z.literal('act'), id: z.number(), turnId: z.number(), type: z.enum(['fold', 'check', 'call', 'bet', 'raise', 'allin']), amount: amount.optional() }),
+  z.object({ t: z.literal('arrange'), id: z.number(), handId: z.uuid(), cards }),
+  z.object({ t: z.literal('lock'), id: z.number(), handId: z.uuid(), cards }),
   z.object({ t: z.literal('sit'), id: z.number(), seat: z.number().int(), amount, key }),
   z.object({ t: z.literal('chips'), id: z.number(), amount, key }),
   z.object({ t: z.literal('cancel_request'), id: z.number() }),
@@ -68,6 +71,8 @@ export function attachSockets(server: Server): WebSocketServer {
         if (!table) throw new AppError('Open a room first');
         switch (m.t) {
           case 'act': await table.act(user.id, m.turnId, m.type, m.amount); break;
+          case 'arrange': await table.arrange(user.id, m.handId, m.cards); break;
+          case 'lock': await table.lock(user.id, m.handId, m.cards); break;
           case 'sit': return void reply(await table.sit(user.id, m.seat, m.amount, m.key));
           case 'chips': return void reply(await table.buyChips(user.id, m.amount, m.key));
           case 'cancel_request': await table.cancelRequest(user.id); break;

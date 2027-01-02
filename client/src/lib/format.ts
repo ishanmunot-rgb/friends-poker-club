@@ -17,12 +17,13 @@ export const ago = (d: string | number) => {
   return m < 1 ? 'under a minute' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
 
-export const GAME: Record<string, string> = { holdem: "Texas Hold'em", omaha: 'Pot-Limit Omaha', twotwo: '2-2 Texas', worldcup: 'World Cup' };
+export const GAME: Record<string, string> = { holdem: "Texas Hold'em", omaha: 'Pot-Limit Omaha', twotwo: '2-2 Texas', worldcup: 'World Cup', lines: '3 Poker Lines' };
 export const GAME_NOTE: Record<string, string> = {
   holdem: 'Two private cards, one board.',
   omaha: 'Four private cards. Exactly two of them play.',
   twotwo: 'Six private cards across three boards: two Omaha and one Texas. One pot, split in three.',
   worldcup: 'Seven private cards across Omaha, Closest To and Teen Patti. One pot, split in three.',
+  lines: 'Six private cards in three lines of two, all on one shared board. One pot, split in three.',
 };
 export const LIMIT: Record<string, string> = { NL: 'No limit', PL: 'Pot limit', FL: 'Fixed limit' };
 export const KIND: Record<string, string> = {

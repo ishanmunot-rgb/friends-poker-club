@@ -4,7 +4,7 @@ import { burnsPerStreet, cardsNeeded, FORMATS, maxPlayers } from './engine/forma
 const chips = z.number().int('Use whole numbers').min(1).max(10_000_000);
 
 const shape = z.object({
-  format: z.enum(['holdem', 'omaha', 'twotwo', 'worldcup']),
+  format: z.enum(['holdem', 'omaha', 'twotwo', 'worldcup', 'lines']),
   structure: z.enum(['NL', 'PL', 'FL']),
   deckMode: z.enum(['standard', 'single-burn', 'no-burn']),
   /** World Cup, Closest To: what a ten is worth. */
@@ -21,6 +21,8 @@ const shape = z.object({
   approveBuyIns: z.boolean(),
   maxPlayers: z.number().int().min(2).max(9),
   turnSeconds: z.number().int().min(10).max(180),
+  /** How long players get to review and lock their cards after the river betting. */
+  lockSeconds: z.number().int().min(10).max(180).default(30),
   /** Planned length of a session. 0 for no limit. */
   sessionMinutes: z.number().int().min(0).max(24 * 60),
   autoDeal: z.boolean(),
@@ -46,9 +48,12 @@ export type RoomConfig = z.infer<typeof shape>;
 
 export const defaultConfig: RoomConfig = {
   format: 'holdem', structure: 'NL', deckMode: 'standard', tenRule: 'ten', smallBlind: 10, bigBlind: 20, startingStack: 2000, minBuyIn: 1000, maxBuyIn: 5000,
-  rebuyLimit: null, allowAddOns: true, approveBuyIns: true, maxPlayers: 6, turnSeconds: 30, sessionMinutes: 0, autoDeal: true,
+  rebuyLimit: null, allowAddOns: true, approveBuyIns: true, maxPlayers: 6, turnSeconds: 30, lockSeconds: 30, sessionMinutes: 0, autoDeal: true,
   dealerRotation: 'clockwise', unit: 'chips',
 };
+
+/** Rooms saved before a setting existed get its default. */
+export const fullConfig = (saved: Partial<RoomConfig>): RoomConfig => ({ ...defaultConfig, ...saved });
 
 export const deckInfo = (c: RoomConfig) => ({
   burnsPerStreet: burnsPerStreet(c.format, c.deckMode),
