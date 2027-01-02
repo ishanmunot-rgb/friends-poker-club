@@ -387,12 +387,14 @@ describe('2-2 Texas', () => {
 });
 
 describe('Closest To', () => {
-  const close = (hole: string, target: string, rules: ClosestRules = { ten: 'ten' }) => bestClosest(c(hole), c(target), rules)!.name;
-  test('card values: ace 1, face value to ten, jack queen king 0', () => {
+  const close = (hole: string, target: string, rules: ClosestRules = { ten: 'zero' }) => bestClosest(c(hole), c(target), rules)!.name;
+  test('card values: ace 1, face value to nine, ten jack queen king 0', () => {
     assert.equal(close('7s 7h', '7d'), '777, exact');
     assert.equal(close('As Ah', 'Ad'), '111, exact');
     assert.equal(close('Js Qh', 'Kd'), '000, exact');
-    assert.equal(close('Ts Th', 'Td'), '1110, exact');
+    assert.equal(close('Ts Th', 'Td'), '000, exact');
+    assert.equal(close('Ts Jh', 'Qd'), '000, exact');
+    assert.equal(close('As 2h', 'Td'), '012, off by 12');
   });
   test('the target card is the first digit and the two private cards follow in the best order', () => {
     assert.equal(close('7s 8h', '7d'), '778, off by 1');
@@ -400,21 +402,26 @@ describe('Closest To', () => {
     assert.equal(close('Ks 7h', '7d'), '770, off by 7');
     assert.equal(close('6s 9h', '7d'), '769, off by 8');
     assert.equal(close('As 2h', '5d'), '521, off by 34');
-    assert.equal(close('Ts 7h', '7d'), '780, off by 3');
-    assert.equal(close('Ts 7h', '7d', { ten: 'zero' }), '770, off by 7');
+    assert.equal(close('Ts 7h', '7d'), '770, off by 7');
+    assert.equal(close('Ts 7h', '7d'), close('Ks 7h', '7d'), 'a ten is worth the same as a king');
   });
   test('the smallest difference wins, above or below the target', () => {
-    const score = (hole: string) => bestClosest(c(hole), c('7d'), { ten: 'ten' })!.score;
+    const score = (hole: string) => bestClosest(c(hole), c('7d'), { ten: 'zero' })!.score;
     assert.ok(score('7s 9h') > score('7h 4s')); // 779 is 2 away, 774 is 3 away
     assert.equal(score('7s 8h'), score('7h 6s')); // 778 and 776 tie
   });
   test('matches a brute-force check for every pair and target', () => {
-    const v = (x: number) => ((x >> 2) === 12 ? 1 : (x >> 2) > 8 ? 0 : (x >> 2) + 2);
+    const v = (x: number) => ((x >> 2) === 12 ? 1 : (x >> 2) >= 8 ? 0 : (x >> 2) + 2);
     for (let t = 0; t < 52; t += 4) for (let a = 1; a < 52; a++) for (let b = a + 1; b < 52; b++) {
       if (a === t || b === t) continue;
       const want = Math.min(Math.abs(v(a) * 10 + v(b) - v(t) * 11), Math.abs(v(b) * 10 + v(a) - v(t) * 11));
-      assert.equal(-bestClosest([a, b], [t], { ten: 'ten' })!.score, want);
+      assert.equal(-bestClosest([a, b], [t], { ten: 'zero' })!.score, want);
     }
+  });
+  test('a hand dealt while a ten still counted as 10 finishes that way, and new hands use 0', () => {
+    assert.equal(start({ format: 'worldcup', stacks: [100, 100] }).rules.ten, 'zero');
+    assert.equal(close('Ts 7h', '7d', { ten: 'ten' }), '780, off by 3');
+    assert.equal(close('Ts Th', 'Td', { ten: 'ten' }), '1110, exact');
   });
 });
 

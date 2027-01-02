@@ -1,7 +1,7 @@
 import { rankOf, type Card } from './cards.ts';
 import type { HandRank } from './evaluator.ts';
 
-/** A ten counts as 10 in its place (target ten is 1110, and 7-7-10 is 780), or as the digit 0. */
+/** A ten counts as the digit 0. Hands dealt while it still counted as 10 carry 'ten' and are finished that way. */
 export type TenRule = 'ten' | 'zero';
 export interface ClosestRules {
   ten: TenRule;

@@ -306,6 +306,33 @@ describe('four friends playing on separate connections', () => {
     });
   }
 
+  test('a ten is always 0 in Closest To, whatever an older page or saved room says', async () => {
+    const people = await group('Host', 'Asha');
+    const host = people[0]!;
+    const roomId = await room(people, { format: 'worldcup', autoDeal: false, tenRule: 'ten' });
+    assert.equal('tenRule' in host.state.config, false);
+    const saved = await host.api('PATCH', `/rooms/${roomId}/settings`, { tenRule: 'ten', turnSeconds: 40 });
+    assert.equal('tenRule' in saved.config, false);
+    for (const [i, p] of people.entries()) await p.send({ t: 'sit', seat: i, amount: 1000, key: key() });
+    people.forEach((p) => { p.bot = true; p.play = (s) => (s.you.legal.check ? ['check'] : ['call']); });
+    // Deal until the target itself is a ten, which used to read 1110.
+    for (let n = 1; n < 200; n++) {
+      await host.send({ t: 'deal' });
+      const h = await until(() => host.state.hand?.number === n && host.state.hand.status === 'complete' && host.state.hand, 'the hand');
+      const ten = h.boards[1].cards[0][0] === 'T';
+      if (ten) assert.equal(h.boards[1].target, '000');
+      for (const p of h.players) {
+        const worth = (x: string) => ({ A: 1, T: 0, J: 0, Q: 0, K: 0 } as Record<string, number>)[x[0]!] ?? Number(x[0]);
+        const [a, b, t] = [...p.cards.slice(2, 4), h.boards[1].cards[0]].map(worth) as [number, number, number];
+        const off = Math.min(Math.abs(a * 10 + b - t * 11), Math.abs(b * 10 + a - t * 11));
+        assert.match(p.hands[1].name, off ? new RegExp(`off by ${off}$`) : /exact$/);
+      }
+      if (ten) { closeAll(people); return; }
+      await until(async () => (await host.api('GET', `/rooms/${roomId}/hands`)).hands[0]?.number === n, 'the record');
+    }
+    throw new Error('No ten in 200 hands');
+  });
+
   test('a fifth seat is refused in 2-2 Texas, and so is switching to it with five seated', async () => {
     const people = await group('A1', 'B1', 'C1', 'D1', 'E1');
     const roomId = await room(people, { maxPlayers: 6, autoDeal: false });

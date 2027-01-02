@@ -7,8 +7,6 @@ const shape = z.object({
   format: z.enum(['holdem', 'omaha', 'twotwo', 'worldcup', 'lines']),
   structure: z.enum(['NL', 'PL', 'FL']),
   deckMode: z.enum(['standard', 'single-burn', 'no-burn']),
-  /** World Cup, Closest To: what a ten is worth. */
-  tenRule: z.enum(['ten', 'zero']).default('ten'),
   smallBlind: chips,
   bigBlind: chips,
   startingStack: chips,
@@ -47,13 +45,16 @@ export const configSchema = shape.superRefine((c, ctx) => {
 export type RoomConfig = z.infer<typeof shape>;
 
 export const defaultConfig: RoomConfig = {
-  format: 'holdem', structure: 'NL', deckMode: 'standard', tenRule: 'ten', smallBlind: 10, bigBlind: 20, startingStack: 2000, minBuyIn: 1000, maxBuyIn: 5000,
+  format: 'holdem', structure: 'NL', deckMode: 'standard', smallBlind: 10, bigBlind: 20, startingStack: 2000, minBuyIn: 1000, maxBuyIn: 5000,
   rebuyLimit: null, allowAddOns: true, approveBuyIns: true, maxPlayers: 6, turnSeconds: 30, lockSeconds: 30, sessionMinutes: 0, autoDeal: true,
   dealerRotation: 'clockwise', unit: 'chips',
 };
 
-/** Rooms saved before a setting existed get its default, and a game whose seat limit has dropped gets the new limit. */
-export function fullConfig(saved: Partial<RoomConfig>): RoomConfig {
+/**
+ * Rooms saved before a setting existed get its default, and a game whose seat limit has dropped gets the new limit.
+ * What a ten is worth in Closest To used to be a setting. It is now always 0, so a saved choice is left out.
+ */
+export function fullConfig({ tenRule: _, ...saved }: Partial<RoomConfig> & { tenRule?: string }): RoomConfig {
   const c = { ...defaultConfig, ...saved };
   return { ...c, maxPlayers: Math.min(c.maxPlayers, maxPlayers(c.format, c.deckMode)) };
 }

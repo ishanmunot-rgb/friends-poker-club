@@ -166,7 +166,7 @@ export function createHand(o: NewHand): Hand {
     }));
 
   const h: Hand = {
-    id: o.id, number: o.number, format: o.format, structure: o.structure, deckMode: o.deckMode, rules: o.rules ?? { ten: 'ten' }, sb: o.sb, bb: o.bb,
+    id: o.id, number: o.number, format: o.format, structure: o.structure, deckMode: o.deckMode, rules: o.rules ?? { ten: 'zero' }, sb: o.sb, bb: o.bb,
     buttonSeat: o.buttonSeat, sbSeat: -1, bbSeat: -1, deck: [...o.deck], deckPos: 0, burns: [],
     boards: spec.boards.map(() => []), street: 'preflop', status: 'betting', players, currentBet: 0,
     minRaise: o.bb, betsThisStreet: 0, toAct: null, turnId: 0, log: [], allocations: [], third: null, result: null,

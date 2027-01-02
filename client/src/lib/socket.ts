@@ -12,7 +12,7 @@ export interface HandView {
 }
 export interface Legal { check: boolean; call: number; raise: { min: number; max: number; isBet: boolean; fixed: boolean } | null; allIn: boolean }
 export interface Config {
-  format: string; structure: string; deckMode: string; tenRule: string; smallBlind: number; bigBlind: number; startingStack: number; minBuyIn: number; maxBuyIn: number; rebuyLimit: number | null; allowAddOns: boolean;
+  format: string; structure: string; deckMode: string; smallBlind: number; bigBlind: number; startingStack: number; minBuyIn: number; maxBuyIn: number; rebuyLimit: number | null; allowAddOns: boolean;
   approveBuyIns: boolean; maxPlayers: number; turnSeconds: number; lockSeconds: number; sessionMinutes: number; autoDeal: boolean; dealerRotation: string; unit: Unit;
 }
 export interface TableState {

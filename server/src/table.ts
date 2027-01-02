@@ -827,7 +827,7 @@ export class Table {
     this.s.handStartedAt = Date.now();
     this.s.handSaved = true;
     this.s.hand = createHand({
-      id: randomUUID(), number: this.s.handNumber, format: c.format, structure: c.structure, deckMode: c.deckMode, rules: { ten: c.tenRule }, sb: c.smallBlind, bb: c.bigBlind, buttonSeat: button,
+      id: randomUUID(), number: this.s.handNumber, format: c.format, structure: c.structure, deckMode: c.deckMode, sb: c.smallBlind, bb: c.bigBlind, buttonSeat: button,
       players: players.map((p) => ({ seat: p.seat, userId: p.userId, name: this.name(p.userId), stack: p.stack })),
       deck: shuffledDeck(),
     });

@@ -22,7 +22,7 @@ export const GAME_NOTE: Record<string, string> = {
   holdem: 'Two private cards, one board.',
   omaha: 'Four private cards. Exactly two of them play.',
   twotwo: 'Two Omaha boards at once. Win both and the pot is yours. Win one each and a Texas board decides it.',
-  worldcup: 'Seven private cards across Omaha, Closest To and Teen Patti. One pot, split in three.',
+  worldcup: 'Seven private cards across Omaha, Closest To and Teen Patti. One pot, split in three. In Closest To, a ten counts as 0.',
   lines: 'Six private cards in three lines of two, each on its own board. One pot, split in three.',
 };
 export const LIMIT: Record<string, string> = { NL: 'No limit', PL: 'Pot limit', FL: 'Fixed limit' };

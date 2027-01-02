@@ -35,7 +35,7 @@ After the river betting, everyone still in the hand reviews their cards and lock
   4. Each side pot is decided the same way among the players in it. One third board serves every pot that needs one.
 - **3 Poker Lines.** Three boards are dealt together. Each line plays its own two cards on its own board for a third of the pot.
 - **Two plus three.** In both games every hand uses exactly two private cards and three from the board, the Texas one included.
-- **Closest To.** The target card is the first digit and the two private cards fill the other two in the best order. Ace is 1, jack, queen and king are 0. A ten counts as 10 (target 1110) or as 0, set per room.
+- **Closest To.** The target card is the first digit and the two private cards fill the other two in the best order. Ace is 1. Ten, jack, queen and king are 0, so a ten as the target is 000.
 - **Teen Patti.** Trail, pure sequence, sequence, color, pair, high card. A-K-Q is the best sequence, then A-2-3. Any card with the rank of a joker is wild.
 - **Short all-ins.** An all-in smaller than a full raise does not let players who already acted raise again.
 

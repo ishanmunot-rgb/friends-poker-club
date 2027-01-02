@@ -4,7 +4,7 @@ import type { Config } from './socket.ts';
 import { Field, Form, NumberField, Toggle } from './ui.tsx';
 
 export const START: Config = {
-  format: 'holdem', structure: 'NL', deckMode: 'standard', tenRule: 'ten', smallBlind: 10, bigBlind: 20, startingStack: 2000, minBuyIn: 1000, maxBuyIn: 5000, rebuyLimit: null, allowAddOns: true,
+  format: 'holdem', structure: 'NL', deckMode: 'standard', smallBlind: 10, bigBlind: 20, startingStack: 2000, minBuyIn: 1000, maxBuyIn: 5000, rebuyLimit: null, allowAddOns: true,
   approveBuyIns: true, maxPlayers: 6, turnSeconds: 30, lockSeconds: 30, sessionMinutes: 0, autoDeal: true, dealerRotation: 'clockwise', unit: 'chips',
 };
 /** Cards needed per player, shared cards, and normal burns per street. The server checks this again. */
@@ -61,11 +61,6 @@ export function SettingsForm({ value, busy, submit, onSubmit, children }: { valu
               {(c.format !== 'worldcup' ? [['standard', 'Burn for every board'], ['single-burn', 'One burn per street'], ['no-burn', 'No burn cards']] : [['standard', 'One burn per street'], ['no-burn', 'No burn cards']])
                 .map(([k, t]) => <option key={k} value={k}>{t} (up to {seatLimit(c.format, k!)} players)</option>)}
             </select>
-          </Field>
-        )}
-        {c.format === 'worldcup' && (
-          <Field label="A ten in Closest To" hint={c.tenRule === 'ten' ? 'Target ten is 1110. With target 7, a ten and a 7 make 780.' : 'A ten plays like a jack, queen or king. With target 7, a ten and a 7 make 770.'}>
-            <select className="field" value={c.tenRule} onChange={(e) => up({ tenRule: e.target.value })}><option value="ten">Counts as 10</option><option value="zero">Counts as 0</option></select>
           </Field>
         )}
       </section>
