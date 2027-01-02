@@ -200,7 +200,7 @@ function SharedBoard({ hand, state, cw, gap }: { hand: HandView; state: TableSta
       <dl className="mt-1.5 grid gap-0.5 text-[13px] leading-[17px]">{hand.boards.map((b, i) => (
         <div key={b.key} className="flex justify-between gap-2 rounded-md px-2" style={{ background: b.result ? '#072a1ecc' : undefined }}>
           <dt className="flex min-w-0 shrink-[9] gap-1.5"><span className="shrink-0 font-[680]" style={{ color: TINT[i] }}>{b.label}</span>{b.result && <span className="min-w-0 truncate text-[#cfe9dc]">{b.result.handName}</span>}</dt>
-          <dd className="num text-right font-[640]">{b.result ? payText(b.result, state, hand) : ''}</dd>
+          <dd className={`num text-right font-[640] ${new Set(b.result?.winners.map((x) => x.amount)).size > 1 ? '' : 'shrink-0'}`}>{b.result ? payText(b.result, state, hand) : ''}</dd>
         </div>))}</dl>
     </section>
   );
