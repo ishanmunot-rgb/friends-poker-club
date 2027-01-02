@@ -5,10 +5,11 @@ import { config as env } from './config.ts';
 import { db, type Db } from './db/index.ts';
 import { cardStr, parseCard, shuffledDeck, type Card } from './engine/cards.ts';
 import { showNumber, targetNumber } from './engine/closest.ts';
-import { boardIndex, FORMATS } from './engine/formats.ts';
+import { boardSize, FORMATS, maxPlayers } from './engine/formats.ts';
 import {
-  applyAction, arrangeCards, createHand, currentHands, gameCards, IllegalAction, legalActions, live, lockCards, potTotal, stepRunout, upgradeHand,
-  type ActionType, type Hand, type HandPlayer,
+  applyAction, arrangeCards, createHand, currentHands, dealtUnderOldRules, gameCards, IllegalAction, legalActions, live, lockCards, potTotal, stepRunout, stepThird,
+  upgradeHand,
+  type ActionType, type BoardResult, type Hand, type HandPlayer,
 } from './engine/hand.ts';
 import { buildPots } from './engine/pots.ts';
 import { AppError, forbidden, notFound } from './errors.ts';
@@ -106,7 +107,8 @@ export class Table {
     if (live) {
       t.session = { id: live.id, number: live.number, startedAt: new Date(live.started_at).getTime() };
       if (live.state) t.s = live.state;
-      if (t.s.hand) upgradeHand(t.s.hand);
+      if (t.s.hand && dealtUnderOldRules(t.s.hand)) void t.run(() => t.returnOldHand());
+      else if (t.s.hand) upgradeHand(t.s.hand);
       t.requests = (await db.query(`SELECT id, user_id, amount FROM poker.buy_in_requests WHERE session_id = $1 AND status = 'pending' ORDER BY created_at`, [live.id]))
         .map((r) => ({ id: r.id, userId: r.user_id, amount: r.amount }));
       void t.run(() => t.schedule());
@@ -290,24 +292,39 @@ export class Table {
   async voidHand(actorId: string, reason: string): Promise<void> {
     await this.run(async () => {
       this.needAdmin(actorId);
-      const session = this.needSession();
+      this.needSession();
       if (!this.playing) throw new AppError('No hand is being played');
-      this.clearTimer();
-      const h = this.s.hand!;
-      await this.commit(async (next, q) => {
-        await q.query(
-          `INSERT INTO poker.hands (id, session_id, number, format, structure, deck_mode, small_blind, big_blind, button_seat, status, pot, started_at, ended_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'void', $10, to_timestamp($11 / 1000.0), now())`,
-          [h.id, session.id, h.number, h.format, h.structure, h.deckMode, h.sb, h.bb, h.buttonSeat, potTotal(h), next.handStartedAt]);
-        await audit(q, { roomId: this.roomId, sessionId: session.id, actorId, action: 'hand_cancelled', details: { hand: h.number, reason } });
-        next.hand = null;
-        next.handSaved = true;
-        next.paused = true;
-        settle(next);
-      });
-      this.note(`Hand ${h.number} was cancelled and all chips returned. Dealing is paused`);
+      const number = this.s.hand!.number;
+      await this.returnHand(actorId, reason, false);
+      this.note(`Hand ${number} was cancelled and all chips returned. Dealing is paused`);
       await this.afterHand();
       this.broadcast();
+    });
+  }
+
+  /** A hand dealt before the rules of its game changed cannot be finished, so its chips go back. */
+  private async returnOldHand(): Promise<void> {
+    const owner = [...this.members.values()].find((m) => m.role === 'owner')!;
+    const number = this.s.hand!.number;
+    await this.returnHand(owner.userId, 'The rules of this game were updated', true);
+    this.note(`Hand ${number} was cancelled because the rules were updated. All chips were returned`);
+    await this.afterHand();
+  }
+
+  private async returnHand(actorId: string, reason: string, automatic: boolean): Promise<void> {
+    const session = this.needSession();
+    this.clearTimer();
+    const h = this.s.hand!;
+    await this.commit(async (next, q) => {
+      await q.query(
+        `INSERT INTO poker.hands (id, session_id, number, format, structure, deck_mode, small_blind, big_blind, button_seat, status, pot, started_at, ended_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'void', $10, to_timestamp($11 / 1000.0), now())`,
+        [h.id, session.id, h.number, h.format, h.structure, h.deckMode, h.sb, h.bb, h.buttonSeat, potTotal(h), next.handStartedAt]);
+      await audit(q, { roomId: this.roomId, sessionId: session.id, actorId, action: 'hand_cancelled', details: { hand: h.number, reason, ...(automatic ? { automatic } : {}) } });
+      next.hand = null;
+      next.handSaved = true;
+      if (!automatic) next.paused = true;
+      settle(next);
     });
   }
 
@@ -670,6 +687,7 @@ export class Table {
       // Someone on their way out does not hold up the table: their last arrangement is locked as it stands.
       for (const p of live(h)) if (!p.lock && this.s.seats[p.seat]?.leaving) lockCards(h, p.seat, null, 'automatic', Date.now());
     }
+    if ((h.status as string) === 'third' && h.boards[2]!.length === 0) this.events.push({ k: 'third' });
     if ((h.status as string) === 'complete') {
       this.events.push({ k: 'win' });
       this.s.handSaved = false;
@@ -709,16 +727,17 @@ export class Table {
     const ready = this.nextHandDelay(h);
     await this.commit(async (next, q) => {
       await q.query(
-        `INSERT INTO poker.hands (id, session_id, number, format, structure, deck_mode, small_blind, big_blind, button_seat, status, result_type, pot, started_at, ended_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'complete', $10, $11, to_timestamp($12 / 1000.0), now())`,
-        [h.id, session.id, h.number, h.format, h.structure, h.deckMode, h.sb, h.bb, h.buttonSeat, r.type, r.pots.reduce((s, p) => s + p.amount, 0), next.handStartedAt]);
+        `INSERT INTO poker.hands (id, session_id, number, format, structure, deck_mode, small_blind, big_blind, button_seat, status, result_type, pot, started_at, ended_at, details)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'complete', $10, $11, to_timestamp($12 / 1000.0), now(), $13)`,
+        [h.id, session.id, h.number, h.format, h.structure, h.deckMode, h.sb, h.bb, h.buttonSeat, r.type, r.pots.reduce((s, p) => s + p.amount, 0), next.handStartedAt,
+          JSON.stringify({ boards: r.boards.map((b) => ({ winners: b.winners.map((w) => byId(w.seat)), hand: b.handName })), third: h.third?.players.map(byId) ?? null })]);
       await q.query(
         `INSERT INTO poker.hand_players (hand_id, user_id, seat, start_stack, end_stack, invested, won, folded, shown, hand_names, allocation, locked_at, locked_by)
          SELECT $1, x.* FROM jsonb_to_recordset($2::jsonb) AS x(user_id uuid, seat smallint, start_stack int, end_stack int, invested int, won int, folded boolean,
            shown boolean, hand_names jsonb, allocation jsonb, locked_at timestamptz, locked_by text)`,
         [h.id, JSON.stringify(h.players.map((p) => ({
           user_id: p.userId, seat: p.seat, start_stack: p.startStack, end_stack: p.stack, invested: p.total, won: r.payouts[p.seat] ?? 0, folded: p.folded,
-          shown: Boolean(r.hands[p.seat]), hand_names: r.hands[p.seat]?.map((x) => (x.note ? `${x.name} (${x.note})` : x.name)) ?? null,
+          shown: Boolean(r.hands[p.seat]), hand_names: r.hands[p.seat]?.map((x) => x && (x.note ? `${x.name} (${x.note})` : x.name)) ?? null,
           allocation: p.lock && allocationByGame(h, p), locked_at: p.lock && new Date(p.lock.at), locked_by: p.lock?.by ?? null,
         })))]);
       await q.query(
@@ -794,6 +813,14 @@ export class Table {
     this.compactSeats();
     const players = this.ready();
     const c = this.config;
+    const most = maxPlayers(c.format, c.deckMode);
+    if (players.length > most) {
+      this.s.paused = true;
+      this.note(`${FORMATS[c.format].name} seats ${most} and ${players.length} are ready to play. Someone needs to sit out, or change the game`);
+      this.save();
+      this.broadcast();
+      return;
+    }
     const button = this.pickButton(players.map((p) => p.seat));
     this.s.buttonSeat = button;
     this.s.handNumber++;
@@ -855,6 +882,17 @@ export class Table {
           if (now?.id !== h.id || now.status !== 'runout') return;
           stepRunout(now);
           this.events.push({ k: now.status === 'runout' ? 'street' : 'showdown' });
+          await this.afterAction();
+        });
+        return;
+      }
+      if (h.status === 'third') {
+        // First a moment to see who won each board, then the deciding board street by street.
+        this.setTimer((h.boards[2]!.length === 0 ? 3800 : 1900) * env.pace, async () => {
+          const now = this.s.hand;
+          if (now?.id !== h.id || now.status !== 'third') return;
+          stepThird(now);
+          if (now.status === 'third') this.events.push({ k: 'street' });
           await this.afterAction();
         });
         return;
@@ -1001,24 +1039,25 @@ export class Table {
     return {
       id: h.id, number: h.number, format: h.format, formatName: spec.name, structure: h.structure, deckMode: h.deckMode, sb: h.sb, bb: h.bb,
       button: h.buttonSeat, sbSeat: h.sbSeat, bbSeat: h.bbSeat, street: h.street, status: h.status, turnId: h.turnId,
-      oneBoard: Boolean(spec.oneBoard),
-      boards: spec.boards.map((b, i) => ({ key: b.key, label: b.label, hole: b.hole, slots: b.deal[0] + b.deal[1] + b.deal[2], cards: h.boards[boardIndex(h.format, i)]!.map(cardStr),
-        target: b.key === 'closest' && h.boards[i]![0] !== undefined ? showNumber(targetNumber(h.boards[i]![0], h.rules.ten)) : null, result: h.result?.boards[i] && { ...h.result.boards[i], cards: h.result.boards[i].cards.map(cardStr) } })),
+      third: h.third?.players ?? null,
+      boards: spec.boards.map((b, i) => ({ key: b.key, label: b.label, hole: b.hole, slots: boardSize(h.format, i), cards: (h.boards[i] ?? []).map(cardStr),
+        target: b.key === 'closest' && h.boards[i]![0] !== undefined ? showNumber(targetNumber(h.boards[i]![0], h.rules.ten)) : null, result: boardView(h.result?.boards[i] ?? h.third?.boards[i]) })),
       pot: done ? h.result!.pots.reduce((n, p) => n + p.amount, 0) : potTotal(h),
       gathered: done ? 0 : potTotal(h) - streetBets,
-      pots: done ? h.result!.pots.map((p) => ({ amount: p.amount, eligible: p.eligible })) : pots,
+      pots: done ? h.result!.pots.map((p) => ({ amount: p.amount, eligible: p.eligible, shares: p.shares.map((s) => ({ board: s.board, winners: s.winners })) })) : pots,
       currentBet: h.currentBet, toAct: h.toAct,
       turnMs: h.toAct === null ? null : Math.max(0, this.turnEndsAt - Date.now()), turnTotalMs: this.config.turnSeconds * 1000,
       lockMs: h.status === 'locking' ? Math.max(0, this.lockEndsAt - Date.now()) : null, lockTotalMs: this.config.lockSeconds * 1000,
       players: h.players.map((p) => {
-        const open = h.result?.hands[p.seat]; // only players who reached the showdown have an entry here
+        // Only players who reached the showdown have an entry here. In the third round of 2-2 Texas nothing is left to decide, so hands are open.
+        const open = h.result?.hands[p.seat] ?? h.third?.hands[p.seat];
         return {
           seat: p.seat, userId: p.userId, name: p.name, stack: p.stack, committed: done ? 0 : p.committed, total: p.total, folded: p.folded, allIn: p.allIn && !done,
           last: p.lastAction, cardCount: p.hole.length,
           cards: p.userId === userId || open ? (spec.arrange === 'swap' ? p.alloc : p.hole).map(cardStr) : null,
           pick: spec.arrange === 'pick' && p.alloc.length === 2 && (p.userId === userId || open) ? p.alloc.map(cardStr) : null,
           locked: Boolean(p.lock), lockedBy: p.lock?.by ?? null,
-          hands: open?.map((x) => ({ name: x.name, note: x.note ?? null })) ?? null,
+          hands: open?.map((x) => x && { name: x.name, note: x.note ?? null }) ?? null,
           won: h.result?.payouts[p.seat] ?? 0,
         };
       }),
@@ -1041,6 +1080,9 @@ function dropIfEmpty(s: State, userId: string): void {
   const inHand = s.hand && s.hand.status !== 'complete' && s.hand.players.some((p) => p.userId === userId);
   if (i >= 0 && !inHand && s.seats[i]!.stack + s.seats[i]!.pending === 0) s.seats[i] = null;
 }
+
+/** A decided board for the screen, or nothing while it is undecided or was not needed. */
+const boardView = (b: BoardResult | undefined) => (b?.handName ? { ...b, cards: b.cards.map(cardStr) } : undefined);
 
 /** The locked cards by game, as the hand record keeps them. */
 function allocationByGame(h: Hand, p: HandPlayer): Record<string, string[]> {

@@ -30,7 +30,7 @@ export function PlayPick() {
   );
 }
 
-const SOUND: Record<string, string> = { deal: 'deal', street: 'street', call: 'chips', bet: 'chips', raise: 'chips', allin: 'chips', check: 'check', fold: 'fold', win: 'win', chips: 'chips', lock: 'check' };
+const SOUND: Record<string, string> = { deal: 'deal', street: 'street', third: 'turn', call: 'chips', bet: 'chips', raise: 'chips', allin: 'chips', check: 'check', fold: 'fold', win: 'win', chips: 'chips', lock: 'check' };
 type Panel = 'chat' | 'ledger' | 'hands';
 
 export function Play() {

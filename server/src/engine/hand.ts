@@ -2,7 +2,7 @@ import type { Card } from './cards.ts';
 import type { ClosestRules } from './closest.ts';
 import type { HandRank } from './evaluator.ts';
 import { bestExactlyTwo } from './evaluator.ts';
-import { boardIndex, burnsPerStreet, cardsNeeded, dealtBoards, FORMATS, maxPlayers, type DeckMode, type Format, type Structure } from './formats.ts';
+import { burnsPerStreet, cardsNeeded, FORMATS, maxPlayers, type DeckMode, type Format, type Structure } from './formats.ts';
 import { buildPots, splitEven } from './pots.ts';
 
 export type Street = 'preflop' | 'flop' | 'turn' | 'river' | 'showdown';
@@ -61,6 +61,8 @@ export interface LoggedAction {
   auto?: boolean;
 }
 
+/** A Share's board when one player took a whole pot by winning both Omaha boards in 2-2 Texas. */
+export const BOTH_BOARDS = -1;
 export interface Share {
   board: number;
   amount: number;
@@ -85,8 +87,14 @@ export interface HandResult {
   pots: PotResult[];
   boards: BoardResult[];
   payouts: Record<number, number>;
-  /** Showdown hands, by seat and then by board. */
-  hands: Record<number, HandRank[]>;
+  /** Showdown hands, by seat and then by board. Null for a board the player did not play. */
+  hands: Record<number, (HandRank | null)[]>;
+}
+/** 2-2 Texas after the lock: both Omaha boards are decided, and these players go on to the third board. */
+export interface ThirdRound {
+  players: number[];
+  boards: BoardResult[];
+  hands: Record<number, (HandRank | null)[]>;
 }
 
 export interface Hand {
@@ -107,7 +115,8 @@ export interface Hand {
   boards: Card[][];
   street: Street;
   /** locking: the betting is over and everyone still in confirms their cards before the showdown. */
-  status: 'betting' | 'runout' | 'locking' | 'complete';
+  /** third: a deciding board is being dealt, with no betting and nothing left to choose. */
+  status: 'betting' | 'runout' | 'locking' | 'third' | 'complete';
   players: HandPlayer[];
   currentBet: number;
   minRaise: number;
@@ -118,6 +127,7 @@ export interface Hand {
   log: LoggedAction[];
   /** Every change and lock of private cards, in order. */
   allocations: AllocationEvent[];
+  third: ThirdRound | null;
   result: HandResult | null;
 }
 
@@ -158,8 +168,8 @@ export function createHand(o: NewHand): Hand {
   const h: Hand = {
     id: o.id, number: o.number, format: o.format, structure: o.structure, deckMode: o.deckMode, rules: o.rules ?? { ten: 'ten' }, sb: o.sb, bb: o.bb,
     buttonSeat: o.buttonSeat, sbSeat: -1, bbSeat: -1, deck: [...o.deck], deckPos: 0, burns: [],
-    boards: dealtBoards(o.format).map(() => []), street: 'preflop', status: 'betting', players, currentBet: 0,
-    minRaise: o.bb, betsThisStreet: 0, toAct: null, turnId: 0, log: [], allocations: [], result: null,
+    boards: spec.boards.map(() => []), street: 'preflop', status: 'betting', players, currentBet: 0,
+    minRaise: o.bb, betsThisStreet: 0, toAct: null, turnId: 0, log: [], allocations: [], third: null, result: null,
   };
   if (!players.some((p) => p.seat === o.buttonSeat)) throw new Error('The button must be on a player in the hand');
 
@@ -372,7 +382,7 @@ function nextStreet(h: Hand): void {
   h.street = h.street === 'preflop' ? 'flop' : h.street === 'flop' ? 'turn' : 'river';
   const step = h.street === 'flop' ? 0 : h.street === 'turn' ? 1 : 2;
   const burns = burnsPerStreet(h.format, h.deckMode);
-  dealtBoards(h.format).forEach((spec, i) => {
+  FORMATS[h.format].boards.forEach((spec, i) => {
     if (i < burns) h.burns.push(draw(h));
     for (let c = 0; c < spec.deal[step]; c++) h.boards[i]!.push(draw(h));
   });
@@ -432,7 +442,7 @@ function defaultAllocation(h: Hand, p: HandPlayer): Card[] {
 const openCards = (h: Hand, seat: number): HandPlayer => {
   const p = at(h, seat);
   if (p.folded) throw new IllegalAction('You have folded this hand');
-  if (p.lock || h.status === 'complete') throw new IllegalAction('Your cards are locked for this hand');
+  if (p.lock || h.status === 'third' || h.status === 'complete') throw new IllegalAction('Your cards are locked for this hand');
   return p;
 };
 
@@ -462,7 +472,7 @@ export function lockCards(h: Hand, seat: number, cards: Card[] | null, by: CardL
     p.alloc = [...cards];
   }
   setLock(h, p, by, now);
-  if (live(h).every((q) => q.lock)) finishShowdown(h);
+  if (live(h).every((q) => q.lock)) showdown(h);
 }
 
 function setLock(h: Hand, p: HandPlayer, by: CardLock['by'], now: number): void {
@@ -475,16 +485,26 @@ function setLock(h: Hand, p: HandPlayer, by: CardLock['by'], now: number): void 
 function startLocking(h: Hand): void {
   if (FORMATS[h.format].arrange === 'none') {
     for (const p of live(h)) setLock(h, p, 'automatic', Date.now());
-    finishShowdown(h);
+    showdown(h);
     return;
   }
   h.status = 'locking';
   for (const p of live(h)) if (allocationProblem(h, p, p.alloc)) p.alloc = defaultAllocation(h, p);
 }
 
+/**
+ * True for an unfinished hand that was dealt under earlier rules: 2-2 Texas with all three boards at once, or
+ * 3 Poker Lines on a single board. It cannot be finished fairly under today's rules.
+ */
+export function dealtUnderOldRules(h: Hand): boolean {
+  if (h.status === 'complete') return false;
+  return (h.format === 'twotwo' && h.third === undefined) || (h.format === 'lines' && h.boards.length !== FORMATS.lines.boards.length);
+}
+
 /** Fill in what hands saved by an earlier version of the app did not record. */
 export function upgradeHand(h: Hand): void {
   h.allocations ??= [];
+  h.third ??= null;
   for (const p of h.players) {
     p.alloc ??= FORMATS[h.format].arrange === 'swap' ? [...p.hole] : [];
     p.lock ??= null;
@@ -505,60 +525,145 @@ function finishUncontested(h: Hand): void {
   };
 }
 
-function finishShowdown(h: Hand): void {
-  const spec = FORMATS[h.format];
-  const ranks = new Map<number, HandRank[]>();
+/** Every player's hand on every board that has been dealt in full. */
+function rankAll(h: Hand): Map<number, (HandRank | null)[]> {
+  const ranks = new Map<number, (HandRank | null)[]>();
   for (const p of live(h)) {
     if (!p.lock || allocationProblem(h, p, p.alloc)) throw new Error('A hand reached the showdown before its cards were locked');
-    ranks.set(p.seat, spec.boards.map((b, i) => b.rank(gameCards(h, p, i), h.boards[boardIndex(h.format, i)]!, h.rules)!));
+    ranks.set(p.seat, FORMATS[h.format].boards.map((b, i) => b.rank(gameCards(h, p, i), h.boards[i]!, h.rules)));
   }
-  // Odd chips go to the winner closest to the left of the button.
-  const order = clockwiseFrom(h, h.buttonSeat).map((p) => p.seat);
-  const payouts: Record<number, number> = {};
-  const boards: BoardResult[] = spec.boards.map(() => ({ amount: 0, winners: [], handName: null, note: null, cards: [] }));
+  return ranks;
+}
+type Ranks = ReturnType<typeof rankAll>;
 
-  const pots: PotResult[] = buildPots(h.players).map((pot, potIndex) => {
-    // Every pot, main or side, is divided between the boards on its own.
-    const shares = splitEven(pot.amount, spec.boards.length).map((amount, b): Share => {
-      const best = Math.max(...pot.eligible.map((s) => ranks.get(s)![b]!.score));
-      const winners = order.filter((s) => pot.eligible.includes(s) && ranks.get(s)![b]!.score === best);
-      const parts = splitEven(amount, winners.length);
-      const paid = winners.map((seat, i) => ({ seat, amount: parts[i]! }));
+/** Seats in the order odd chips are given out: the winner closest to the left of the button first. */
+const oddChipOrder = (h: Hand): number[] => clockwiseFrom(h, h.buttonSeat).map((p) => p.seat);
+
+/** The best hand on a board among `seats`. More than one seat means an exact tie. */
+function winnersOn(h: Hand, ranks: Ranks, seats: number[], board: number): number[] {
+  const best = Math.max(...seats.map((s) => ranks.get(s)![board]!.score));
+  return oddChipOrder(h).filter((s) => seats.includes(s) && ranks.get(s)![board]!.score === best);
+}
+const split = (amount: number, winners: number[]): { seat: number; amount: number }[] =>
+  splitEven(amount, winners.length).map((part, i) => ({ seat: winners[i]!, amount: part }));
+const noResult = (): BoardResult => ({ amount: 0, winners: [], handName: null, note: null, cards: [] });
+function named(r: HandRank): Pick<BoardResult, 'handName' | 'note' | 'cards'> {
+  return { handName: r.name, note: r.note ?? null, cards: r.cards };
+}
+
+/** Everyone has locked. Either pay out, or go to a deciding board first. */
+function showdown(h: Hand): void {
+  const { decider } = FORMATS[h.format];
+  if (decider === undefined) {
+    finish(h, ...payEachBoard(h, rankAll(h)));
+    return;
+  }
+  const ranks = rankAll(h);
+  const pots = buildPots(h.players);
+  const undecided = pots.map((p) => stillIn(h, ranks, p.eligible)).filter((seats) => seats.length > 1);
+  if (!undecided.length) {
+    finish(h, ...payTwoTwo(h, ranks));
+    return;
+  }
+  h.status = 'third';
+  h.third = {
+    players: oddChipOrder(h).filter((s) => undecided.some((u) => u.includes(s))),
+    boards: omahaResults(h, ranks, pots[0]!.eligible),
+    hands: Object.fromEntries(ranks),
+  };
+}
+
+/** Deal the next street of the deciding board, and pay out once it is complete. */
+export function stepThird(h: Hand): void {
+  if (h.status !== 'third') return;
+  const board = h.boards[FORMATS[h.format].decider!]!;
+  if (board.length === 5) {
+    finish(h, ...payTwoTwo(h, rankAll(h)));
+    return;
+  }
+  if (h.deckMode !== 'no-burn') h.burns.push(draw(h));
+  for (let n = board.length === 0 ? 3 : 1; n > 0; n--) board.push(draw(h));
+}
+
+/** Most games: every pot, main or side, is divided between the boards, and each board pays its own winner. */
+function payEachBoard(h: Hand, ranks: Ranks): [PotResult[], BoardResult[]] {
+  const boards = FORMATS[h.format].boards.map(noResult);
+  const pots = buildPots(h.players).map((pot, potIndex) => ({
+    ...pot,
+    shares: splitEven(pot.amount, boards.length).map((amount, b): Share => {
+      const winners = split(amount, winnersOn(h, ranks, pot.eligible, b));
       const board = boards[b]!;
       board.amount += amount;
-      if (potIndex === 0) {
-        const r = ranks.get(winners[0]!)![b]!;
-        board.handName = r.name;
-        board.note = r.note ?? null;
-        board.cards = r.cards;
-      }
-      for (const w of paid) {
-        payouts[w.seat] = (payouts[w.seat] ?? 0) + w.amount;
-        const seen = board.winners.find((x) => x.seat === w.seat);
-        if (seen) seen.amount += w.amount;
-        else board.winners.push({ ...w });
-      }
-      return { board: b, amount, winners: paid };
-    });
-    return { ...pot, shares };
-  });
+      if (potIndex === 0) Object.assign(board, named(ranks.get(winners[0]!.seat)![b]!));
+      addWinners(board, winners);
+      return { board: b, amount, winners };
+    }),
+  }));
+  return [pots, boards];
+}
+function addWinners(board: BoardResult, winners: { seat: number; amount: number }[]): void {
+  for (const w of winners) {
+    const seen = board.winners.find((x) => x.seat === w.seat);
+    if (seen) seen.amount += w.amount;
+    else board.winners.push({ ...w });
+  }
+}
 
+/**
+ * 2-2 Texas: who still has a claim on a pot after the two Omaha boards. Winning or tying both boards beats winning
+ * one, so if anyone did, only they are left. Otherwise it is everyone who won or tied a board.
+ */
+function stillIn(h: Hand, ranks: Ranks, eligible: number[]): number[] {
+  const [one, two] = [winnersOn(h, ranks, eligible, 0), winnersOn(h, ranks, eligible, 1)];
+  const both = one.filter((s) => two.includes(s));
+  return both.length ? both : oddChipOrder(h).filter((s) => one.includes(s) || two.includes(s));
+}
+/** Who won each Omaha board. These boards decide who takes the pot but pay nothing themselves. */
+function omahaResults(h: Hand, ranks: Ranks, seats: number[]): BoardResult[] {
+  return [0, 1].map((b) => {
+    const winners = winnersOn(h, ranks, seats, b);
+    return { ...noResult(), winners: winners.map((seat) => ({ seat, amount: 0 })), ...named(ranks.get(winners[0]!)![b]!) };
+  });
+}
+function payTwoTwo(h: Hand, ranks: Ranks): [PotResult[], BoardResult[]] {
+  const third = FORMATS[h.format].decider!;
+  const built = buildPots(h.players);
+  const boards = [...omahaResults(h, ranks, built[0]!.eligible), noResult()];
+  const pots = built.map((pot): PotResult => {
+    const seats = stillIn(h, ranks, pot.eligible);
+    if (seats.length === 1) return { ...pot, shares: [{ board: BOTH_BOARDS, amount: pot.amount, winners: split(pot.amount, seats) }] };
+    const winners = split(pot.amount, winnersOn(h, ranks, seats, third));
+    const board = boards[third]!;
+    if (!board.handName) Object.assign(board, named(ranks.get(winners[0]!.seat)![third]!));
+    board.amount += pot.amount;
+    addWinners(board, winners);
+    return { ...pot, shares: [{ board: third, amount: pot.amount, winners }] };
+  });
+  return [pots, boards];
+}
+
+function finish(h: Hand, pots: PotResult[], boards: BoardResult[]): void {
+  const payouts: Record<number, number> = {};
+  for (const p of pots) for (const s of p.shares) for (const w of s.winners) payouts[w.seat] = (payouts[w.seat] ?? 0) + w.amount;
   for (const p of h.players) p.stack += payouts[p.seat] ?? 0;
   h.street = 'showdown';
   h.status = 'complete';
   h.toAct = null;
-  h.result = {
-    type: 'showdown',
-    pots,
-    boards,
-    payouts,
-    hands: Object.fromEntries(ranks),
-  };
+  h.result = { type: 'showdown', pots, boards, payouts, hands: Object.fromEntries(rankedHands(h)) };
+}
+/** Everyone's final hands, leaving out the third board for players who did not get there. */
+function rankedHands(h: Hand): Ranks {
+  const ranks = rankAll(h);
+  const { decider } = FORMATS[h.format];
+  if (decider !== undefined) for (const [seat, r] of ranks) if (!h.third?.players.includes(seat)) r[decider] = null;
+  return ranks;
 }
 
 /** What a player currently holds on each board, for their own screen only. */
 export function currentHands(h: Hand, seat: number): (string | null)[] {
   const p = h.players.find((q) => q.seat === seat);
   if (!p || p.folded) return [];
-  return FORMATS[h.format].boards.map((b, i) => b.rank(gameCards(h, p, i), h.boards[boardIndex(h.format, i)]!, h.rules)?.name ?? null);
+  const { boards, decider } = FORMATS[h.format];
+  const out = h.third !== null && !h.third.players.includes(seat); // not playing the third round
+  return boards.map((b, i) => (i === decider && out ? null : b.rank(gameCards(h, p, i), h.boards[i]!, h.rules)?.name ?? null));
 }

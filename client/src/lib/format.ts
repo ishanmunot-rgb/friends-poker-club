@@ -21,9 +21,9 @@ export const GAME: Record<string, string> = { holdem: "Texas Hold'em", omaha: 'P
 export const GAME_NOTE: Record<string, string> = {
   holdem: 'Two private cards, one board.',
   omaha: 'Four private cards. Exactly two of them play.',
-  twotwo: 'Six private cards across three boards: two Omaha and one Texas. One pot, split in three.',
+  twotwo: 'Two Omaha boards at once. Win both and the pot is yours. Win one each and a Texas board decides it.',
   worldcup: 'Seven private cards across Omaha, Closest To and Teen Patti. One pot, split in three.',
-  lines: 'Six private cards in three lines of two, all on one shared board. One pot, split in three.',
+  lines: 'Six private cards in three lines of two, each on its own board. One pot, split in three.',
 };
 export const LIMIT: Record<string, string> = { NL: 'No limit', PL: 'Pot limit', FL: 'Fixed limit' };
 export const KIND: Record<string, string> = {

@@ -51,24 +51,28 @@ function HandDetail({ id, unit, onClose }: { id: string; unit: Unit; onClose: ()
   const { hand, boards, players, bets, pots } = data;
   const L = LABELS[hand.format]!;
   const name = (u: string) => players.find((p: any) => p.user_id === u)?.name ?? 'Player';
+  const third = hand.details?.third;
   const streets = [...new Set<string>(bets.map((b: any) => b.street))];
   return (
     <Sheet title={`Hand ${hand.number}`} onClose={onClose} wide>
       <p className="num text-mute">{GAME[hand.format]}, {money(hand.small_blind, unit)}/{money(hand.big_blind, unit)}, {dateTime(hand.ended_at)}</p>
-      {hand.status === 'void' ? <p className="mt-4">This hand was cancelled by an admin. Every chip went back to its owner.</p> : (
+      {hand.status === 'void' ? <p className="mt-4">This hand was cancelled. Every chip went back to its owner.</p> : (
         <div className="mt-5 grid gap-6">
-          {hand.format === 'lines' && boards[0]?.length > 0 && <div><p className="mb-1.5 font-[640]">Shared board</p><div className="flex gap-1.5">{boards[0].map((c: string) => <Card key={c} c={c} w={42} four={four} />)}</div></div>}
           {L.board.map((label, b) => {
             const shares = pots.filter((p: any) => p.board === b);
-            const own = hand.format === 'lines' ? [] : boards[b] ?? []; // the shared board is shown once, above
+            const own: string[] = boards[b] ?? [];
+            const decided = hand.details?.boards[b];
             return (own.length > 0 || shares.length > 0) && (
-              <div key={label} className={hand.format === 'lines' ? 'flex items-baseline justify-between gap-4' : ''}>
-                <p className="mb-1.5 font-[640]" style={{ color: L.board.length > 1 ? TINT[b] : undefined }}>{hand.result_type === 'uncontested' && (hand.format === 'lines' || !own.length) ? (boards[0]?.length ? 'Everyone else folded' : 'No cards on the board') : label}</p>
+              <div key={label}>
+                <p className="mb-1.5 font-[640]" style={{ color: L.board.length > 1 ? TINT[b] : undefined }}>{hand.result_type === 'uncontested' && !own.length ? 'No cards on the board' : label}{third && b === 2 && <span className="font-normal text-mute">, third round for the pot</span>}</p>
                 <div className="flex gap-1.5">{own.map((c: string) => <Card key={c} c={c} w={42} four={four} />)}</div>
                 {shares.map((s: any) => <p key={s.pot} className="num mt-1.5 text-[15px]">{pots.some((x: any) => x.pot > 0) && <span className="text-mute">{s.pot === 0 ? 'Main pot: ' : `Side pot ${s.pot}: `}</span>}{s.winners.map((w: any) => `${name(w.userId)} ${money(w.amount, unit)}`).join(', ')}</p>)}
+                {/* The Omaha boards of 2-2 Texas pay nothing themselves, so say who won them. */}
+                {!shares.length && decided?.winners.length > 0 && <p className="mt-1.5 text-[15px]">{decided.winners.map(name).join(', ')} <span className="text-mute">with {decided.hand}</span></p>}
               </div>
             );
           })}
+          {pots.filter((p: any) => p.board === -1).map((s: any) => <p key={s.pot} className="num">{pots.some((x: any) => x.pot > 0) && <span className="text-mute">{s.pot === 0 ? 'Main pot: ' : `Side pot ${s.pot}: `}</span>}<b>{name(s.winners[0].userId)}</b> won both boards and takes {money(s.amount, unit)}</p>)}
           <ul className="grid gap-4">{players.map((p: any) => (
             <li key={p.user_id} className="border-t border-line pt-3">
               <div className="flex justify-between gap-3"><span className="font-[640]">{p.name}{p.folded && <span className="font-normal text-mute">, folded</span>}</span><span className={`num font-[640] ${p.won - p.invested > 0 ? 'text-win' : p.won - p.invested < 0 ? 'text-loss' : ''}`}>{p.won - p.invested > 0 ? '+' : ''}{money(p.won - p.invested, unit)}</span></div>

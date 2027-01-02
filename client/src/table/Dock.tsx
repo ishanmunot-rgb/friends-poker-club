@@ -64,7 +64,7 @@ export function Dock({ state, send, online, onChips }: { state: TableState; send
     save(next);
   };
   const locking = hand?.status === 'locking' && p && !p.folded;
-  const swapHint = `Tap two cards to swap them between ${hand?.oneBoard ? 'lines' : 'games'}`;
+  const swapHint = `Tap two cards to swap them between ${hand?.format === 'lines' ? 'lines' : hand?.format === 'twotwo' ? 'boards' : 'games'}`;
 
   const net = p && done ? p.won - p.total : null;
   const key = hand ? `${hand.id}:${hand.turnId}` : '';
@@ -92,7 +92,7 @@ export function Dock({ state, send, online, onChips }: { state: TableState; send
           </div>
         )}
         {p && !done && <div className={`h-[5px] overflow-hidden rounded-full ${clock ? 'bg-[#2c1d47]' : ''}`}>{clock && <div key={clock.key} className="timebar" style={{ '--from': 1 - clock.used, animationDuration: `${clock.ms}ms` } as React.CSSProperties} />}</div>}
-        {hand && held && held.cards.length > 0 && <CardGroups hand={hand} p={held} w={cw} row four={four} label brief={raising} holding={held.folded ? [] : you.arrange === 'pick' && picked?.length !== 2 ? [picked?.length ? 'Choose one more card' : 'Choose two cards'] : you.holding} onCard={online && you.arrange ? tap : undefined} sel={sel} />}
+        {hand && held && held.cards.length > 0 && <CardGroups hand={hand} p={held} w={cw} row four={four} label brief={raising} holding={held.folded ? [] : hand.format === 'twotwo' && !done && !you.holding[2] ? [you.holding[0] ?? null, you.holding[1] ?? null, !hand.third ? 'Only if the boards are split' : hand.third.includes(you.seat!) ? 'Playing for the pot' : 'Not in the third round'] : you.arrange === 'pick' && picked?.length !== 2 ? [picked?.length ? 'Choose one more card' : 'Choose two cards'] : you.holding} onCard={online && you.arrange ? tap : undefined} sel={sel} />}
         {/* The same height whether or not it is your turn, so the table never jumps. */}
         <div className={`grid content-center ${hand || message ? 'min-h-[54px]' : ''}`}>
           {!online ? <p className="text-center font-[600] text-gold" role="status">Reconnecting. Your seat and chips are safe</p>

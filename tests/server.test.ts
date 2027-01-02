@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
+import pg from 'pg';
 import WebSocket from 'ws';
 
 const PORT = 4100 + Math.floor(Math.random() * 800);
@@ -20,8 +21,8 @@ const env = {
 };
 let server: ChildProcess;
 
-async function boot(port = PORT): Promise<void> {
-  server = spawn('node', ['server/src/index.ts'], { env: { ...env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+async function boot(port = PORT, pace = '0'): Promise<void> {
+  server = spawn('node', ['server/src/index.ts'], { env: { ...env, PORT: String(port), GAME_PACE: pace }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   server.stderr!.on('data', (d) => { log += d; process.stderr.write(d); });
   for (let i = 0; i < 150; i++) {
@@ -108,9 +109,10 @@ class Person {
     if (/"(deck|burns|deckPos|hole_cards)":\s*\[/.test(raw)) this.leaks.push('deck or burn cards sent');
     if (/"(allocations|alloc)":/.test(raw)) this.leaks.push('card arrangements sent');
     for (const p of m.hand?.players ?? []) {
+      const open = m.hand.result?.type === 'showdown' || m.hand.status === 'third';
       if (p.userId !== this.id && p.pick !== null && m.hand.result?.type !== 'showdown') this.leaks.push(`${p.name}'s Omaha choice`);
       if (p.userId === this.id || p.cards === null) continue;
-      if (m.hand.result?.type !== 'showdown' || p.folded) this.leaks.push(`${p.name}'s cards at ${m.hand.street}`);
+      if (!open || p.folded) this.leaks.push(`${p.name}'s cards at ${m.hand.street}`);
     }
   }
   takeTurn(): void {
@@ -267,6 +269,24 @@ describe('four friends playing on separate connections', () => {
       assert.equal(d.hand.format, format);
       for (const p of d.players) if (!p.shown && p.user_id !== people[1]!.id) assert.equal(p.cards, null, 'history hides folded cards');
       assert.equal(d.pots.reduce((s: number, x: any) => s + x.amount, 0), d.hand.pot);
+      if (format === 'twotwo') {
+        // Either one player took both boards, or there was a third round with five cards and everyone in it known.
+        let swept = 0, third = 0;
+        for (const { id, result_type } of hands) {
+          const x = await host.api('GET', `/hands/${id}`);
+          if (result_type !== 'showdown') continue;
+          for (const s of x.pots) {
+            if (s.board === -1) { swept++; assert.equal(s.winners.length, 1); continue; }
+            third++;
+            assert.equal(s.board, 2);
+            assert.equal(x.boards[2].length, 5);
+            assert.ok(s.winners.every((w: any) => x.hand.details.third.includes(w.userId)));
+          }
+          if (!x.hand.details.third) assert.equal(x.boards[2] ?? null, null, 'no third board unless it is needed');
+          assert.ok(x.hand.details.boards[0].winners.length && x.hand.details.boards[1].hand);
+        }
+        assert.ok(swept > 0 && third > 0, `${swept} won outright, ${third} went to a third round`);
+      }
       // Every showdown in the history has each player's locked cards, when they were locked, and how.
       let shown = 0;
       for (const { id, result_type } of hands) {
@@ -358,6 +378,97 @@ describe('locking cards before the showdown', () => {
       closeAll(people);
     });
   }
+
+  /** Play 2-2 Texas hands until the two Omaha boards have different winners. */
+  async function toTheThirdRound(people: Person[]): Promise<string> {
+    const host = people[0]!;
+    const roomId = await room(people, { format: 'twotwo', autoDeal: false });
+    for (const [i, p] of people.entries()) await p.send({ t: 'sit', seat: i, amount: 1000, key: key() });
+    people.forEach((p) => { p.bot = true; p.play = (s) => (s.you.legal.check ? ['check'] : ['call']); });
+    for (let n = 0; n < 60; n++) {
+      await host.send({ t: 'deal' });
+      const h = await until(() => ['third', 'complete'].includes(host.state.hand?.status) && host.state.hand.number > n && host.state.hand, 'the end of the hand');
+      if (h.status === 'third') return roomId;
+      await until(async () => (await host.api('GET', `/rooms/${roomId}/hands`)).hands.length > n, 'the hand record');
+    }
+    throw new Error('Sixty hands without a third round');
+  }
+
+  test('2-2 Texas third round: a new board street by street, no betting, paid only at the end, and safe through a restart', { timeout: 60_000 }, async () => {
+    await stop('SIGTERM');
+    await boot(PORT, '0.25');
+    try {
+      const people = await group('Host', 'Asha', 'Ravi');
+      const [host, asha] = people as [Person, Person, Person];
+      const roomId = await toTheThirdRound(people);
+      const handId = host.state.hand.id;
+      const chips = () => host.state.hand.players.reduce((s: number, p: any) => s + p.stack, 0);
+      assert.ok(host.state.hand.third.length >= 2);
+      assert.deepEqual(host.state.hand.boards.map((b: any) => b.cards.length), [5, 5, 0]);
+      assert.equal(host.state.hand.result, null);
+      assert.equal(chips(), 2970, 'the pot has not been paid');
+      for (const p of people) {
+        assert.equal(p.state.you.legal, null);
+        assert.equal(p.state.you.arrange, null);
+        await assert.rejects(p.send({ t: 'act', turnId: p.state.hand.turnId, type: 'check' }), /turn/);
+        await assert.rejects(p.send({ t: 'arrange', handId, cards: p.choose() }), /locked/);
+        await assert.rejects(p.send({ t: 'lock', handId, cards: p.choose() }), /locked/);
+      }
+      const flop = await until(() => host.state.hand.boards[2].cards.length === 3 && host.state.hand, 'the third flop');
+      await sleep(120);
+      await stop('SIGKILL');
+      await boot(PORT, '0.25');
+      for (const p of people) { p.state = null; await p.connect(roomId); }
+      assert.equal(asha.state.hand.id, handId);
+      assert.equal(asha.state.hand.status, 'third');
+      assert.deepEqual(asha.state.hand.third, flop.third);
+      assert.deepEqual(asha.state.hand.boards[2].cards.slice(0, 3), flop.boards[2].cards);
+      const end = await until(() => host.state.hand.status === 'complete' && host.state.hand, 'the payout');
+      assert.equal(end.boards[2].cards.length, 5);
+      assert.equal(chips(), 3000);
+      assert.equal(end.pots[0].shares[0].board, 2);
+      assert.ok(end.pots[0].shares[0].winners.every((w: any) => flop.third.includes(w.seat)));
+      for (const p of end.players) assert.equal(p.hands[2] !== null, flop.third.includes(p.seat));
+      const saved = await until(() => host.api('GET', `/hands/${handId}`).catch(() => null), 'the hand record');
+      assert.deepEqual(saved.boards[2], end.boards[2].cards);
+      assert.deepEqual(saved.hand.details.third.sort(), end.players.filter((p: any) => flop.third.includes(p.seat)).map((p: any) => p.userId).sort());
+      assert.deepEqual(people.flatMap((p) => p.leaks), []);
+      closeAll(people);
+    } finally {
+      await stop('SIGTERM');
+      await boot();
+    }
+  });
+
+  test('a hand in progress from before the rules changed is cancelled, with every chip returned', { timeout: 60_000, skip: !process.env.TEST_DATABASE_URL }, async () => {
+    const people = await group('Host', 'Asha');
+    const [host] = people as [Person, Person];
+    const roomId = await room(people, { format: 'twotwo', autoDeal: false });
+    for (const [i, p] of people.entries()) await p.send({ t: 'sit', seat: i, amount: 1000, key: key() });
+    await host.send({ t: 'deal' });
+    const p = await until(() => people.find((x) => x.state.you.legal), 'a turn');
+    await p.send({ t: 'act', turnId: p.state.hand.turnId, type: 'call' });
+    await sleep(150);
+    await stop('SIGKILL');
+    const db = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL! });
+    await db.connect();
+    await db.query(`UPDATE poker.table_states SET state = state #- '{hand,third}' WHERE session_id = (SELECT id FROM poker.game_sessions WHERE room_id = $1)`, [roomId]);
+    await boot();
+    for (const x of people) { x.state = null; await x.connect(roomId); }
+    await until(() => host.state.hand === null, 'the old hand to go');
+    assert.deepEqual(people.map((x) => x.seat.stack), [1000, 1000]);
+    assert.equal(host.state.paused, false);
+    const { rows } = await db.query(`SELECT details FROM poker.audit_log WHERE room_id = $1 AND action = 'hand_cancelled'`, [roomId]);
+    assert.deepEqual(rows.map((r) => r.details), [{ hand: 1, reason: 'The rules of this game were updated', automatic: true }]);
+    await db.end();
+    people.forEach((x) => { x.bot = true; x.play = (st) => (st.you.legal.check ? ['check'] : ['call']); });
+    await host.send({ t: 'deal' });
+    await until(() => host.state.hand?.number === 2 && host.state.hand.status === 'complete', 'a hand under the new rules');
+    await host.api('POST', `/rooms/${roomId}/session/close`);
+    const { sessions } = await host.api('GET', `/rooms/${roomId}`);
+    assert.equal(sessions[0].cash_outs, 2000);
+    closeAll(people);
+  });
 
   test('time runs out: the last arrangement is locked, also for someone who dropped off', { timeout: 40_000 }, async () => {
     const people = await group('Host', 'Asha', 'Ravi');

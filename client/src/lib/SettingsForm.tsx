@@ -8,7 +8,9 @@ export const START: Config = {
   approveBuyIns: true, maxPlayers: 6, turnSeconds: 30, lockSeconds: 30, sessionMinutes: 0, autoDeal: true, dealerRotation: 'clockwise', unit: 'chips',
 };
 /** Cards needed per player, shared cards, and normal burns per street. The server checks this again. */
-const DECK: Record<string, [number, number, number]> = { holdem: [2, 5, 1], omaha: [4, 5, 1], twotwo: [6, 15, 3], worldcup: [7, 8, 1], lines: [6, 5, 1] };
+const DECK: Record<string, [number, number, number]> = { holdem: [2, 5, 1], omaha: [4, 5, 1], twotwo: [6, 15, 3], worldcup: [7, 8, 1], lines: [6, 15, 3] };
+/** Games with three boards, where the number of burn cards can be changed to seat more players. */
+const BOARDS = new Set(['twotwo', 'worldcup', 'lines']);
 export function seatLimit(format: string, mode: string) {
   const [own, shared, burns] = DECK[format]!;
   const b = mode === 'no-burn' ? 0 : mode === 'single-burn' ? 1 : burns;
@@ -16,7 +18,7 @@ export function seatLimit(format: string, mode: string) {
 }
 /** Switching game keeps the settings legal: Omaha is pot-limit, and the seat count has to fit one deck. */
 export function switchGame(c: Config, format: string): Config {
-  const deckMode = format === 'worldcup' && c.deckMode === 'single-burn' ? 'standard' : format === 'twotwo' || format === 'worldcup' ? c.deckMode : 'standard';
+  const deckMode = format === 'worldcup' && c.deckMode === 'single-burn' ? 'standard' : BOARDS.has(format) ? c.deckMode : 'standard';
   return { ...c, format, deckMode, structure: format === 'omaha' ? 'PL' : c.structure, maxPlayers: Math.min(c.maxPlayers, seatLimit(format, deckMode)) };
 }
 
@@ -38,7 +40,7 @@ export function SettingsForm({ value, busy, submit, onSubmit, children }: { valu
   const up = (p: Partial<Config>) => set((x) => ({ ...x, ...p }));
   const n = (k: keyof Config) => (v: number) => up({ [k]: v });
   const cap = seatLimit(c.format, c.deckMode);
-  const three = c.format === 'twotwo' || c.format === 'worldcup';
+  const three = BOARDS.has(c.format);
   return (
     <Form onSubmit={() => onSubmit(c)} className="grid gap-7">
       {children}
@@ -56,7 +58,7 @@ export function SettingsForm({ value, busy, submit, onSubmit, children }: { valu
         {three && (
           <Field label="Deck" hint="One 52-card deck, so burning fewer cards makes room for more players. No card is ever dealt twice.">
             <select className="field" value={c.deckMode} onChange={(e) => { const deckMode = e.target.value; up({ deckMode, maxPlayers: Math.min(c.maxPlayers, seatLimit(c.format, deckMode)) }); }}>
-              {(c.format === 'twotwo' ? [['standard', 'Burn for every board'], ['single-burn', 'One burn per street'], ['no-burn', 'No burn cards']] : [['standard', 'One burn per street'], ['no-burn', 'No burn cards']])
+              {(c.format !== 'worldcup' ? [['standard', 'Burn for every board'], ['single-burn', 'One burn per street'], ['no-burn', 'No burn cards']] : [['standard', 'One burn per street'], ['no-burn', 'No burn cards']])
                 .map(([k, t]) => <option key={k} value={k}>{t} (up to {seatLimit(c.format, k!)} players)</option>)}
             </select>
           </Field>

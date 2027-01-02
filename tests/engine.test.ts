@@ -2,8 +2,8 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { cardStr, parseCards, shuffledDeck, type Card } from '../server/src/engine/cards.ts';
 import { bestAny, bestExactlyTwo, describe as nameOf, score5 } from '../server/src/engine/evaluator.ts';
-import { burnsPerStreet, cardsNeeded, dealtBoards, FORMATS, maxPlayers, type DeckMode, type Format, type Structure } from '../server/src/engine/formats.ts';
-import { applyAction, arrangeCards, createHand, currentHands, IllegalAction, legalActions, live, lockCards, potTotal, stepRunout, upgradeHand, type Hand } from '../server/src/engine/hand.ts';
+import { burnsPerStreet, cardsNeeded, FORMATS, maxPlayers, type DeckMode, type Format, type Structure } from '../server/src/engine/formats.ts';
+import { applyAction, arrangeCards, BOTH_BOARDS, createHand, currentHands, dealtUnderOldRules, IllegalAction, legalActions, live, lockCards, potTotal, stepRunout, stepThird, upgradeHand, type Hand } from '../server/src/engine/hand.ts';
 import { bestClosest, type ClosestRules } from '../server/src/engine/closest.ts';
 import { bestTeenPatti, describe3, score3 } from '../server/src/engine/teenpatti.ts';
 import { buildPots, splitEven } from '../server/src/engine/pots.ts';
@@ -23,10 +23,17 @@ function rig(format: Format, button: number, holes: Record<number, string>, boar
   for (let i = 0; i < spec.holeCards; i++) for (const s of order) deck.push(hole[s]![i]!);
   const burns = burnsPerStreet(format, deckMode);
   for (const street of [0, 1, 2]) {
-    dealtBoards(format).forEach((board, i) => {
+    spec.boards.forEach((board, i) => {
       if (i < burns) deck.push(spare.pop()!);
-      deck.push(...b[i]!.splice(0, board.deal[street]));
+      deck.push(...(b[i] ?? []).splice(0, board.deal[street]));
     });
+  }
+  // The deciding board comes off the deck last, and only if it is needed.
+  if (spec.decider !== undefined && b[spec.decider]) {
+    for (const count of [3, 1, 1]) {
+      if (deckMode !== 'no-burn') deck.push(spare.pop()!);
+      deck.push(...b[spec.decider]!.splice(0, count));
+    }
   }
   return [...deck, ...spare];
 }
@@ -50,6 +57,7 @@ const lockAll = (h: Hand) => { for (const p of live(h)) if (h.status === 'lockin
 const checkDown = (h: Hand) => {
   while (h.status !== 'complete') {
     if (h.status === 'locking') lockAll(h);
+    else if (h.status === 'third') stepThird(h);
     else if (h.status === 'runout') stepRunout(h);
     else act(h, legalActions(h, h.toAct!)!.check ? 'check' : 'call');
   }
@@ -117,7 +125,8 @@ describe('deck', () => {
       checkDown(h);
       const dealt = [...h.players.flatMap((p) => p.hole), ...h.boards.flat(), ...h.burns];
       assert.equal(new Set(dealt).size, dealt.length);
-      assert.equal(dealt.length, cardsNeeded('twotwo', mode, n));
+      const decider = h.third ? 0 : mode === 'no-burn' ? 5 : 8;
+      assert.equal(dealt.length, cardsNeeded('twotwo', mode, n) - decider);
       assert.equal(h.deckPos, dealt.length);
     }
   });
@@ -250,118 +259,130 @@ describe('Pot-Limit Omaha', () => {
 });
 
 describe('2-2 Texas', () => {
-  // Seat 0 is best on Omaha 1, seat 1 on Omaha 2, seat 2 on Texas.
+  // Aces win Omaha 1, kings win Omaha 2, queens win the Texas board.
   const boards = ['Ah 7d 9c 3s 2h', 'Kh 8d 5c 4s Jd', 'Qh 6d Tc 9s 3d'];
-  const holes = ['As Ad 2c 3c 4c 5d', 'Jc Th Ks Kd 2s 4h', '8c 5s 6c 9h Qs Qd'];
+  // Seat 0 wins Omaha 1, seat 1 wins Omaha 2, and on the Texas board seat 1 has the better two cards left.
+  const holes = ['As Ad 2c 3c 4c 5d', 'Jc Th Ks Kd Qs Qd', '8c 5s 6c 9h 2s 4h'];
+  const deal = (st: number[], h = holes) => start({ format: 'twotwo', stacks: st, holes: h, boards });
+  const shove = (h: Hand) => { while (h.status === 'betting') act(h, legalActions(h, h.toAct!)!.allIn ? 'allin' : 'call'); while (h.status === 'runout') stepRunout(h); };
 
-  test('six private cards each, two for every board, and three separate boards', () => {
-    const h = start({ format: 'twotwo', stacks: [100, 100, 100], holes, boards });
+  test('two Omaha boards are dealt together, with one betting round per street and no Texas board', () => {
+    const h = deal([100, 100, 100]);
     assert.ok(h.players.every((p) => p.hole.length === 6));
-    assert.equal(h.boards.length, 3);
-    checkDown(h);
-    assert.deepEqual(h.boards.map((b) => b.map(cardStr).join(' ')), boards);
-    const all = [...h.players.flatMap((p) => p.hole), ...h.boards.flat(), ...h.burns];
-    assert.equal(new Set(all).size, 3 * 6 + 15 + 9);
-    assert.equal(h.burns.length, 9);
-    // Each board's best hand uses exactly two of that board's own pair and three of its own community cards.
-    FORMATS.twotwo.boards.forEach((spec, b) => {
-      for (const p of h.players) {
-        const five = h.result!.hands[p.seat]![b]!.cards;
-        assert.equal(five.filter((x) => p.hole.slice(...spec.hole).includes(x)).length, 2);
-        assert.equal(five.filter((x) => h.boards[b]!.includes(x)).length, 3);
-      }
-    });
-  });
-  test('the Texas board also needs exactly two private cards', () => {
-    // A royal flush on the Texas board does not play: two private cards must be used.
-    const h = start({ format: 'twotwo', stacks: [100, 100], holes: ['2c 3c 4c 5c 7h 7d', '2d 3d 4d 5d 8h 9h'], boards: ['6c 7c 8c Jd Qd', '6h 9c 9s Jc Qc', 'As Ks Qs Js Ts'] });
-    checkDown(h);
-    assert.notEqual(h.result!.boards[2]!.handName, 'Royal flush');
-  });
-  test('one betting decision per street covers all three boards', () => {
-    const h = start({ format: 'twotwo', stacks: [100, 100, 100], holes, boards });
+    const seen: [string, number[]][] = [];
     act(h, 'call'); act(h, 'call'); act(h, 'check');
-    const streets: string[] = [];
     while (h.status === 'betting') {
-      streets.push(h.street);
-      assert.deepEqual(h.boards.map((b) => b.length), Array(3).fill({ flop: 3, turn: 4, river: 5 }[h.street as 'flop']));
+      seen.push([h.street, h.boards.map((b) => b.length)]);
       act(h, 'check'); act(h, 'check'); act(h, 'check');
     }
-    assert.deepEqual(streets, ['flop', 'turn', 'river']);
-    assert.equal(h.log.filter((l) => l.type === 'check').length, 1 + 9);
+    assert.deepEqual(seen, [['flop', [3, 3, 0]], ['turn', [4, 4, 0]], ['river', [5, 5, 0]]]);
+    assert.equal(h.status, 'locking');
+    assert.equal(h.burns.length, 6);
   });
-  test('the pot is divided in three and each board pays its own winner', () => {
-    const h = start({ format: 'twotwo', stacks: [100, 100, 100], holes, boards });
+  test('winning both boards wins the whole pot, and no third board is dealt', () => {
+    const h = deal([100, 100, 100], ['As Ad Ks Kd 4c 5d', 'Jc Th 2c 7c Qs Qd', '8c 5s 6c 9h 2s 4h']);
+    shove(h); lockAll(h);
+    assert.equal(h.status, 'complete');
+    assert.equal(h.third, null);
+    assert.equal(h.boards[2]!.length, 0);
+    assert.deepEqual(h.result!.pots.map((p) => p.shares), [[{ board: BOTH_BOARDS, amount: 300, winners: [{ seat: 0, amount: 300 }] }]]);
+    assert.deepEqual(stacks(h), [300, 0, 0]);
+    assert.ok(Object.values(h.result!.hands).every((r) => r[2] === null), 'nobody has a Texas hand');
+  });
+  test('one board each: the two winners play a third board with their last two cards, without betting', () => {
+    const h = deal([100, 100, 100]);
     act(h, 'raise', 30); act(h, 'call'); act(h, 'call');
+    while (h.status === 'betting') act(h, 'check');
+    const log = h.log.length;
+    lockAll(h);
+    assert.equal(h.status, 'third');
+    assert.equal(h.result, null);
+    assert.deepEqual([...h.third!.players].sort(), [0, 1]);
+    assert.deepEqual(h.third!.boards.map((b) => [b.winners, b.handName]), [[[{ seat: 0, amount: 0 }], 'Three Aces'], [[{ seat: 1, amount: 0 }], 'Three Kings']]);
+    for (const n of [3, 4, 5]) {
+      assert.throws(() => applyAction(h, 0, 'check'), IllegalAction);
+      assert.throws(() => arrangeCards(h, 0, h.players[0]!.hole, 1), /locked/);
+      stepThird(h);
+      assert.equal(h.boards[2]!.length, n);
+    }
+    stepThird(h);
+    assert.equal(h.status, 'complete');
+    assert.equal(h.log.length, log, 'no betting took place');
+    assert.equal(h.boards[2]!.map(cardStr).join(' '), boards[2]);
+    assert.deepEqual(h.result!.pots[0]!.shares, [{ board: 2, amount: 90, winners: [{ seat: 1, amount: 90 }] }]);
+    assert.deepEqual(h.result!.boards.map((b) => b.handName), ['Three Aces', 'Three Kings', 'Three Queens']);
+    assert.deepEqual(stacks(h), [70, 160, 70]);
+    assert.equal(h.result!.hands[2]![2], null, 'the player who won neither board has no Texas hand');
+    const all = [...h.players.flatMap((p) => p.hole), ...h.boards.flat(), ...h.burns];
+    assert.equal(new Set(all).size, 18 + 15 + 9);
+  });
+  test('the third board uses exactly the two cards left for Texas', () => {
+    const h = deal([100, 100, 100]);
     checkDown(h);
-    assert.equal(h.result!.pots[0]!.amount, 90);
-    assert.deepEqual(h.result!.boards.map((b) => [b.amount, b.winners]), [
-      [30, [{ seat: 0, amount: 30 }]], [30, [{ seat: 1, amount: 30 }]], [30, [{ seat: 2, amount: 30 }]],
+    for (const seat of [0, 1]) {
+      const p = h.players[seat]!;
+      const five = h.result!.hands[seat]![2]!.cards;
+      assert.equal(five.filter((x) => p.alloc.slice(4, 6).includes(x)).length, 2);
+      assert.equal(five.filter((x) => h.boards[2]!.includes(x)).length, 3);
+    }
+  });
+  test('a player with the best Texas cards who won neither board gets nothing', () => {
+    const h = deal([100, 100, 100], ['As Ad 2c 3c 4c 5d', 'Jc Th Ks Kd 7c 8h', '8c 5s 6c 9h Qs Qd']);
+    shove(h); checkDown(h);
+    assert.equal(h.result!.payouts[2], undefined);
+    assert.equal(sum(stacks(h)), 300);
+  });
+  test('where the cards are put decides it: kings moved to the king board turn a split into a clean win', () => {
+    const mk = () => deal([50, 50], ['As Ad 4c 5d Ks Kd', 'Jc Th 8c 8h 2s 7c']);
+    const kept = mk(); shove(kept); lockAll(kept);
+    assert.equal(kept.status, 'third');
+    const moved = mk(); arrangeCards(moved, 0, c('As Ad Ks Kd 4c 5d'), 1); shove(moved); lockAll(moved);
+    assert.equal(moved.status, 'complete');
+    assert.deepEqual(stacks(moved), [100, 0]);
+  });
+  test('ties: winning one board and tying the other beats tying one', () => {
+    // Both play ace-king on the first board; seat 0 alone wins the second.
+    const h = start({ format: 'twotwo', stacks: [50, 50], holes: ['As Kd Qs Qd 2c 3c', 'Ac Ks 7h 6h Jc Jh'], boards: ['Ah 9d 7c 4s 2h', 'Qh 8d 5c 3s Td', 'Jd 6d Tc 9s 3d'] });
+    shove(h); lockAll(h);
+    assert.equal(h.status, 'complete');
+    assert.deepEqual(h.result!.boards[0]!.winners.map((w) => w.seat).sort(), [0, 1]);
+    assert.deepEqual(stacks(h), [100, 0]);
+  });
+  test('ties: level on both boards goes to the third board, and a tie there splits the pot', () => {
+    const level = (texas: [string, string]) => start({ format: 'twotwo', stacks: [51, 51], sb: 1, bb: 2, holes: [`As Kd Qs 9d ${texas[0]}`, `Ac Ks Qc 9h ${texas[1]}`], boards: ['Ah 8d 7c 4s 2h', 'Qh 8c 5c 3s Td', 'Jd 6d Tc 2s 3d'] });
+    const one = level(['Jh 4c', 'Js 5h']); shove(one); lockAll(one);
+    assert.equal(one.status, 'third');
+    while (one.status === 'third') stepThird(one);
+    assert.deepEqual(stacks(one), [0, 102]);
+    const two = level(['Jh 5d', 'Js 5h']); shove(two); checkDown(two);
+    assert.deepEqual(stacks(two), [51, 51]);
+  });
+  test('ties: two share one board and a third player wins the other, so all three go on', () => {
+    const h = start({ format: 'twotwo', stacks: [60, 60, 60], holes: ['As Kd 2c 6c Jh Js', 'Ac Ks 2d 7h 4c 5d', '6s 3h Qs Qd 7s 4d'], boards: ['Ah 9d 8h 4s 2h', 'Qh 8d 5c 3s Td', 'Jd 6d Tc 9s 3d'] });
+    shove(h); lockAll(h);
+    assert.deepEqual([...h.third!.players].sort(), [0, 1, 2]);
+    checkDown(h);
+    assert.deepEqual(stacks(h), [180, 0, 0]);
+  });
+  test('side pots are decided one by one among their own players', () => {
+    // Seat 0, all-in for 30, wins Omaha 1. Seat 1 wins Omaha 2. Without seat 0, seat 1 wins both boards.
+    const h = deal([30, 90, 90], ['As Ad 2c 3c Qs Qd', '9d 9h Ks Kd 4c 5d', 'Jc Th 6c 2d 2s 4h']);
+    shove(h); lockAll(h);
+    assert.deepEqual([...h.third!.players].sort(), [0, 1]);
+    checkDown(h);
+    assert.deepEqual(h.result!.pots.map((p) => [p.amount, p.eligible, p.shares[0]!.board, p.shares[0]!.winners]), [
+      [90, [0, 1, 2], 2, [{ seat: 0, amount: 90 }]], [120, [1, 2], BOTH_BOARDS, [{ seat: 1, amount: 120 }]],
     ]);
-    assert.deepEqual(stacks(h), [100, 100, 100]);
+    assert.deepEqual(stacks(h), [90, 120, 0]);
   });
-  test('the same player can win two or three boards', () => {
-    const two = start({ format: 'twotwo', stacks: [100, 100], holes: ['As Ad Ks Kd 4h 5h', 'Jc Th 2s 7c Qs Qd'], boards });
-    checkDown(two);
-    assert.deepEqual(two.result!.boards.map((b) => b.winners.map((w) => w.seat)), [[0], [0], [1]]);
-    const three = start({ format: 'twotwo', stacks: [99, 99], holes: ['As Ad Ks Kd Qs Qd', 'Jc Th 2s 7c 4h 5h'], boards });
-    act(three, 'allin'); act(three, 'call');
-    checkDown(three);
-    assert.deepEqual(stacks(three), [198, 0]);
-  });
-  test('rounding: a pot of 100 gives 34, 33 and 33', () => {
-    const h = start({ format: 'twotwo', stacks: [50, 50], holes: ['As Ad 2c 7s 4h 5h', 'Jc Th Ks Kd Qs Qd'], boards });
-    act(h, 'allin'); act(h, 'call');
-    checkDown(h);
-    assert.deepEqual(h.result!.boards.map((b) => b.amount), [34, 33, 33]);
-    assert.deepEqual(stacks(h), [34, 66]);
-  });
-  test('a tied board splits only its own third', () => {
-    const h = start({ format: 'twotwo', stacks: [60, 60], holes: ['As Kd Kc 2s Qs 2d', 'Ac Ks 7h 6h Jc 4h'], boards: ['Qh Jd Tc 4s 5s', 'Kh 8d 5c 3s Jh', 'Qd 6d Td 9s 3d'] });
-    act(h, 'allin'); act(h, 'call');
-    checkDown(h);
-    assert.deepEqual(h.result!.boards[0]!.winners, [{ seat: 1, amount: 20 }, { seat: 0, amount: 20 }]);
-    assert.deepEqual(h.result!.boards[1]!.winners, [{ seat: 0, amount: 40 }]);
-    assert.equal(sum(stacks(h)), 120);
-  });
-  test('side pots are each divided in three among their own eligible players', () => {
-    // Seat 0 is all-in for 30 and best on every board, so it takes the main pot only. Seat 1 is best of the rest on two boards.
-    const h = start({
-      format: 'twotwo', stacks: [30, 90, 90],
-      holes: ['As Ad Ks Kd Qs Qd', '9d 9h 8h 8c 4h 7h', 'Jc Th 2s 7c 6s 6h'], boards,
-    });
-    act(h, 'allin'); act(h, 'allin'); act(h, 'call');
-    checkDown(h);
-    const [main, side] = h.result!.pots;
-    assert.deepEqual([main!.amount, side!.amount], [90, 120]);
-    assert.deepEqual([main!.eligible, side!.eligible], [[0, 1, 2], [1, 2]]);
-    assert.deepEqual(main!.shares.map((s) => [s.amount, s.winners[0]!.seat]), [[30, 0], [30, 0], [30, 0]]);
-    assert.deepEqual(side!.shares.map((s) => [s.amount, s.winners[0]!.seat]), [[40, 1], [40, 1], [40, 2]]);
-    assert.deepEqual(stacks(h), [90, 80, 40]);
-  });
-  test('a folded player cannot win any board, and their chips stay in the pot', () => {
-    const h = start({ format: 'twotwo', stacks: [100, 100, 100], holes, boards });
-    act(h, 'call'); act(h, 'call'); act(h, 'check'); // 6 in the pot
+  test('a folded player cannot win a board or reach the third round', () => {
+    const h = deal([100, 100, 100]);
+    act(h, 'call'); act(h, 'call'); act(h, 'check');
     act(h, 'bet', 10); act(h, 'call'); act(h, 'fold'); // seat 0, best on Omaha 1, folds
     checkDown(h);
     assert.equal(h.result!.hands[0], undefined);
-    assert.ok(h.result!.boards.every((b) => b.winners.every((w) => w.seat !== 0)));
-    assert.equal(h.result!.pots[0]!.amount, 26);
-    assert.equal(h.players[0]!.stack, 98);
-  });
-  test('all-in before the flop runs out all three boards together', () => {
-    const h = start({ format: 'twotwo', stacks: [40, 40, 40, 40] });
-    act(h, 'allin'); act(h, 'allin'); act(h, 'allin'); act(h, 'allin');
-    assert.equal(h.status, 'runout');
-    for (const n of [3, 4, 5]) {
-      stepRunout(h);
-      assert.deepEqual(h.boards.map((b) => b.length), [n, n, n]);
-    }
-    stepRunout(h);
-    assert.equal(h.status, 'locking');
-    lockAll(h);
-    assert.equal(h.status, 'complete');
-    assert.equal(sum(stacks(h)), 160);
+    assert.equal(h.result!.payouts[0], undefined);
+    assert.equal(sum(h.result!.pots.map((p) => p.amount)), 26);
   });
 });
 
@@ -525,50 +546,58 @@ describe('World Cup', () => {
 });
 
 describe('3 Poker Lines', () => {
-  const board = 'Ah Kd 9c 5h 2s';
-  // As dealt: seat 0 has aces on line 1, seat 1 has kings on line 2, seat 2 has nines on line 3.
-  const holes = ['As Ad 7c 8d 3c Jc', '7d 8c Ks Kh 3d 6c', 'Jh Th Qc Jd 9s 9h'];
-  const deal = (st: number[]) => start({ format: 'lines', stacks: st, holes, boards: [board] });
+  // As dealt: seat 0 is best on line 1, seat 1 on line 2, seat 2 on line 3.
+  const boards = ['Ah 7d 9c 3s 2h', 'Kh 8d 5c 4s Jd', 'Qh 6d Tc 9s 3d'];
+  const holes = ['As Ad 2c 3c 4c 5d', 'Jc Th Ks Kd 2s 4h', '8c 5s 6c 9h Qs Qd'];
+  const deal = (st: number[]) => start({ format: 'lines', stacks: st, holes, boards });
 
-  test('six private cards, one shared board of five, one burn per street', () => {
+  test('six private cards and three boards dealt at the same time', () => {
     const h = deal([100, 100, 100]);
     assert.ok(h.players.every((p) => p.hole.length === 6));
-    checkDown(h);
-    assert.deepEqual(h.boards.map((b) => b.map(cardStr).join(' ')), [board]);
-    assert.equal(h.burns.length, 3);
+    const seen: number[][] = [];
+    act(h, 'call'); act(h, 'call'); act(h, 'check');
+    while (h.status === 'betting') { seen.push(h.boards.map((b) => b.length)); act(h, 'check'); act(h, 'check'); act(h, 'check'); }
+    assert.deepEqual(seen, [[3, 3, 3], [4, 4, 4], [5, 5, 5]]);
+    lockAll(h);
+    assert.equal(h.status, 'complete');
+    assert.deepEqual(h.boards.map((b) => b.map(cardStr).join(' ')), boards);
     const all = [...h.players.flatMap((p) => p.hole), ...h.boards.flat(), ...h.burns];
-    assert.equal(new Set(all).size, 18 + 5 + 3);
+    assert.equal(new Set(all).size, 18 + 15 + 9);
   });
-  test('seven players fit one deck and an eighth does not', () => {
-    assert.equal(maxPlayers('lines', 'standard'), 7);
-    assert.throws(() => start({ format: 'lines', stacks: Array<number>(8).fill(100) }), /One deck cannot serve 8/);
-    const h = start({ format: 'lines', stacks: Array<number>(7).fill(100) });
-    checkDown(h);
-    assert.equal(new Set(h.deck.slice(0, h.deckPos)).size, 50);
+  test('four players with normal burns, five with one per street, six with none', () => {
+    assert.deepEqual((['standard', 'single-burn', 'no-burn'] as const).map((m) => maxPlayers('lines', m)), [4, 5, 6]);
+    assert.throws(() => start({ format: 'lines', stacks: Array<number>(5).fill(100) }), /One deck cannot serve 5/);
   });
-  test('each line uses exactly its two cards with three from the shared board, and pays a third', () => {
+  test('each line plays exactly its two cards on its own board and pays a third of the pot', () => {
     const h = deal([100, 100, 100]);
     act(h, 'raise', 30); act(h, 'call'); act(h, 'call');
     checkDown(h);
     assert.deepEqual(h.result!.boards.map((b) => [b.amount, b.winners, b.handName]), [
-      [30, [{ seat: 0, amount: 30 }], 'Three Aces'], [30, [{ seat: 1, amount: 30 }], 'Three Kings'], [30, [{ seat: 2, amount: 30 }], 'Three Nines'],
+      [30, [{ seat: 0, amount: 30 }], 'Three Aces'], [30, [{ seat: 1, amount: 30 }], 'Three Kings'], [30, [{ seat: 2, amount: 30 }], 'Three Queens'],
     ]);
     FORMATS.lines.boards.forEach((spec, b) => {
       for (const p of h.players) {
         const five = h.result!.hands[p.seat]![b]!.cards;
         assert.equal(five.filter((x) => p.alloc.slice(...spec.hole).includes(x)).length, 2);
-        assert.equal(five.filter((x) => h.boards[0]!.includes(x)).length, 3);
+        assert.equal(five.filter((x) => h.boards[b]!.includes(x)).length, 3);
       }
     });
   });
+  test('winning two or all three lines, uneven pots and tied lines', () => {
+    const three = start({ format: 'lines', stacks: [50, 50], holes: ['As Ad Ks Kd Qs Qd', 'Jc Th 2c 7c 4h 5h'], boards });
+    act(three, 'allin'); act(three, 'call'); checkDown(three);
+    assert.deepEqual(three.result!.boards.map((b) => b.amount), [34, 33, 33]);
+    assert.deepEqual(stacks(three), [100, 0]);
+    const tie = start({ format: 'lines', stacks: [60, 60], holes: ['As Kd Kc 2s Qs 2d', 'Ac Ks 7h 6h Jc 4h'], boards: ['Qh Jd Tc 4s 5s', 'Kh 8d 5c 3s Jh', 'Qd 6d Td 9s 3d'] });
+    act(tie, 'allin'); act(tie, 'call'); checkDown(tie);
+    assert.deepEqual(tie.result!.boards[0]!.winners, [{ seat: 1, amount: 20 }, { seat: 0, amount: 20 }]);
+    assert.equal(sum(stacks(tie)), 120);
+  });
   test('moving a pair to another line changes who wins it, until the lock', () => {
-    const h = deal([100, 100, 100]);
-    act(h, 'raise', 30); act(h, 'call'); act(h, 'call');
-    arrangeCards(h, 0, c('3c Jc As Ad 7c 8d'), 5); // aces move from line 1 to line 2
-    while (h.status === 'betting') act(h, 'check');
-    lockAll(h);
-    assert.deepEqual(h.result!.boards[1]!.winners, [{ seat: 0, amount: 30 }]);
-    assert.ok(h.result!.boards[0]!.winners.every((w) => w.seat !== 0));
+    const h = start({ format: 'lines', stacks: [60, 60], holes: ['Ks Kd As Ad 4c 5d', 'Jc Th 2c 7c Qs Qd'], boards });
+    arrangeCards(h, 0, c('As Ad Ks Kd 4c 5d'), 5);
+    act(h, 'allin'); act(h, 'call'); checkDown(h);
+    assert.deepEqual(h.result!.boards.map((b) => b.winners.map((w) => w.seat)), [[0], [0], [1]]);
   });
   test('side pots and folded players', () => {
     const h = deal([30, 90, 90]);
@@ -618,7 +647,7 @@ describe('locking cards', () => {
       assert.equal(h.status, 'locking');
       assert.equal(h.result, null);
       lockCards(h, 2, null, 'timeout', 30);
-      assert.equal(h.status, 'complete');
+      assert.ok((format === 'twotwo' ? ['third', 'complete'] : ['complete']).includes(h.status as string));
       assert.deepEqual(h.players.map((p) => p.lock), [{ at: 10, by: 'player' }, { at: 20, by: 'player' }, { at: 30, by: 'timeout' }]);
       assert.deepEqual(h.allocations.map((a) => [a.seat, a.action, a.by, a.at]), [[0, 'locked', 'player', 10], [1, 'locked', 'player', 20], [2, 'locked', 'timeout', 30]]);
     });
@@ -670,8 +699,9 @@ describe('locking cards', () => {
     act(t, 'allin'); act(t, 'call');
     while (t.status === 'runout') stepRunout(t);
     arrangeCards(t, 0, c('Ks Kd As Ad Qs Qd'), 1); // kings to the king board, aces to the ace board
-    assert.deepEqual(currentHands(t, 0), ['Three Kings', 'Three Aces', 'Three Queens']);
+    assert.deepEqual(currentHands(t, 0), ['Three Kings', 'Three Aces', null]);
     lockAll(t);
+    assert.deepEqual(stacks(t), [120, 0]);
     assert.deepEqual(t.players[0]!.hole.map(cardStr).join(' '), 'As Ad Ks Kd Qs Qd', 'the deal itself is never rewritten');
     const w = start({ format: 'worldcup', stacks: [60, 60], holes: ['7s 7h As Ad 8h 8c 4d', 'Jh Th 2c 3c Jc 9d 6h'], boards: ['Ah Kd 9c 5h 2s', '7d', '4s 3d'] });
     act(w, 'allin'); act(w, 'call');
@@ -701,11 +731,23 @@ describe('locking cards', () => {
     assert.equal(h.allocations.at(-1)!.at, 499);
   });
 
+  test('unfinished hands dealt under the earlier 2-2 Texas and 3 Poker Lines rules are recognised', () => {
+    const t: any = start({ format: 'twotwo', stacks: [100, 100] });
+    assert.equal(dealtUnderOldRules(t), false);
+    delete t.third;
+    assert.equal(dealtUnderOldRules(t), true);
+    const l: any = start({ format: 'lines', stacks: [100, 100] });
+    assert.equal(dealtUnderOldRules(l), false);
+    l.boards = [[]];
+    assert.equal(dealtUnderOldRules(l), true);
+  });
   test('a hand saved by the version before locking carries on', () => {
-    const h: any = start({ format: 'twotwo', stacks: [100, 100] });
+    const h: any = start({ format: 'worldcup', stacks: [100, 100] });
     delete h.allocations;
+    delete h.third;
     for (const p of h.players) { delete p.alloc; delete p.lock; }
     const back: Hand = JSON.parse(JSON.stringify(h));
+    assert.equal(dealtUnderOldRules(back), false);
     upgradeHand(back);
     checkDown(back);
     assert.equal(sum(stacks(back)), 200);
@@ -732,6 +774,7 @@ test('20,000 random hands: chips are conserved, cards never repeat, nothing gets
         lockCards(h, p.seat, format === 'omaha' && rnd(2) ? p.hole.slice(0, 2) : null, 'player', 1);
         continue;
       }
+      if (h.status === 'third') { stepThird(h); continue; }
       if (h.status === 'runout') { stepRunout(h); continue; }
       const l = legalActions(h, h.toAct!)!;
       const r = rnd(10);

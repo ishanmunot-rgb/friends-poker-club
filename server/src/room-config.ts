@@ -52,8 +52,11 @@ export const defaultConfig: RoomConfig = {
   dealerRotation: 'clockwise', unit: 'chips',
 };
 
-/** Rooms saved before a setting existed get its default. */
-export const fullConfig = (saved: Partial<RoomConfig>): RoomConfig => ({ ...defaultConfig, ...saved });
+/** Rooms saved before a setting existed get its default, and a game whose seat limit has dropped gets the new limit. */
+export function fullConfig(saved: Partial<RoomConfig>): RoomConfig {
+  const c = { ...defaultConfig, ...saved };
+  return { ...c, maxPlayers: Math.min(c.maxPlayers, maxPlayers(c.format, c.deckMode)) };
+}
 
 export const deckInfo = (c: RoomConfig) => ({
   burnsPerStreet: burnsPerStreet(c.format, c.deckMode),
