@@ -21,13 +21,16 @@ export const GAME: Record<string, string> = { holdem: "Texas Hold'em", omaha: 'P
 export const GAME_NOTE: Record<string, string> = {
   holdem: 'Two private cards, one board.',
   omaha: 'Four private cards. Exactly two of them play.',
-  twotwo: 'Two Omaha boards at once. Win both and the pot is yours. Win one each and a Texas board decides it.',
-  worldcup: 'Seven private cards across Omaha, Closest To and Teen Patti. One pot, split in three. In Closest To, a ten counts as 0.',
-  lines: 'Six private cards in three lines of two, each on its own board. One pot, split in three.',
+  twotwo: 'Two Omaha boards at once, one point each. Most points takes the pot. If it is level, a Texas board decides.',
+  worldcup: 'Seven private cards across Omaha, Closest To and Teen Patti. One point for each game, and most points takes the pot.',
+  lines: 'Six private cards in three lines of two, each on its own board. One point a line, and most points takes the pot.',
 };
 export const LIMIT: Record<string, string> = { NL: 'No limit', PL: 'Pot limit', FL: 'Fixed limit' };
 export const KIND: Record<string, string> = {
   initial_buy_in: 'Buy-in', rebuy: 'Rebuy', add_on: 'Add-on', cash_out: 'Cash-out', correction_buy_in: 'Buy-in corrected', correction_cash_out: 'Cash-out corrected',
 };
+/** Points as people say them: 2, 1.5, 0.33. */
+export const pts = (n: number): string => String(Number(n.toFixed(2)));
+export const points = (n: number): string => `${pts(n)} ${n === 1 ? 'point' : 'points'}`;
 /** The colour of each game at a three-game table: first, second, third. */
 export const TINT = ['#e9ad3b', '#f07d92', '#6cc3ea'];

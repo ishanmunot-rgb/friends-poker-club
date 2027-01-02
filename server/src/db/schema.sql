@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS poker.hand_players (
 );
 CREATE INDEX IF NOT EXISTS hand_players_user ON poker.hand_players (user_id);
 
--- Who won each board and with what. In 2-2 Texas the boards decide the pot without paying anything themselves.
+-- Who won each board and with what, and each player's points for each pot.
 ALTER TABLE poker.hands ADD COLUMN IF NOT EXISTS details jsonb;
 
 -- Added with card locking. Hands played before it keep these empty.
@@ -184,7 +184,7 @@ CREATE TABLE IF NOT EXISTS poker.bets (
   PRIMARY KEY (hand_id, seq)
 );
 
--- board is the game's number from 0, or -1 when a 2-2 Texas player took the whole pot by winning both Omaha boards.
+-- board is -1 when the pot was won on points over several boards, otherwise the number of the board that paid it, from 0.
 CREATE TABLE IF NOT EXISTS poker.pots (
   hand_id  uuid NOT NULL REFERENCES poker.hands(id) ON DELETE CASCADE,
   pot      smallint NOT NULL,

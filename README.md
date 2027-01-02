@@ -12,7 +12,7 @@ Private poker rooms for a group of friends, played on phones and computers throu
 | World Cup | 7: two for Omaha, two for Closest To, three for Teen Patti | 5 Omaha, 1 target, 2 jokers | 5, or 6 with no burn cards |
 | 3 Poker Lines | 6: two for each line | three boards of 5, one for each line | 4, or 5 with one burn per street, or 6 with no burn cards |
 
-Every game uses one 52-card deck, one pot and one betting round per street. World Cup and 3 Poker Lines divide the main pot and each side pot into thirds.
+Every game uses one 52-card deck, one pot and one betting round per street. Every pot goes to the player with the most points.
 
 ### Locking cards
 
@@ -27,13 +27,14 @@ After the river betting, everyone still in the hand reviews their cards and lock
 
 ### Rules the app applies
 
-- **Rounding.** Chips are whole numbers. When a pot does not divide by three, the spare chips go to the first games in order. When a share does not divide between tied players, the spare chip goes to the winner nearest the dealer's left.
+- **Points.** Winning a game, board or line is worth 1 point. A tie shares the point equally: 0.5 each for two players, 0.33 each for three. At the showdown each player's points are added up. The highest total takes the whole pot, and players level on the highest total split it. Hold'em and Omaha have one board, so there the best hand wins as usual.
+- **Side pots.** Each side pot is settled the same way, with points counted again among only the players who are in it.
+- **Rounding.** Chips are whole numbers. When a pot does not divide between tied players, the spare chips go to the winners nearest the dealer's left.
 - **2-2 Texas.** Both Omaha boards are dealt together, street by street, with one betting round per street. After the lock:
-  1. A player who wins both boards takes the whole pot, and no third board is dealt.
-  2. Otherwise everyone who won a board plays a third round. A Texas board is dealt with no betting, and the best hand from their last two cards takes the whole pot.
-  3. Ties count as wins. Winning or tying both boards beats winning or tying one, so it takes the pot, unless two or more players did so, and then they play the third round. A tie on the third board splits the pot.
-  4. Each side pot is decided the same way among the players in it. One third board serves every pot that needs one.
-- **3 Poker Lines.** Three boards are dealt together. Each line plays its own two cards on its own board for a third of the pot.
+  1. Each Omaha board is worth a point. Whoever is ahead takes the pot, and no third board is dealt.
+  2. Players level at the top play a third round. A Texas board is dealt with no betting, for one more point, using their last two cards. A tie there splits the pot.
+  3. One third board serves every pot that needs one.
+- **3 Poker Lines.** Three boards are dealt together. Each line plays its own two cards on its own board.
 - **Two plus three.** In both games every hand uses exactly two private cards and three from the board, the Texas one included.
 - **Closest To.** The target card is the first digit and the two private cards fill the other two in the best order. Ace is 1. Ten, jack, queen and king are 0, so a ten as the target is 000.
 - **Teen Patti.** Trail, pure sequence, sequence, color, pair, high card. A-K-Q is the best sequence, then A-2-3. Any card with the rank of a joker is wild.

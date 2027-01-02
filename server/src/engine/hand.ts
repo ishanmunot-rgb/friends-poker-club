@@ -61,8 +61,8 @@ export interface LoggedAction {
   auto?: boolean;
 }
 
-/** A Share's board when one player took a whole pot by winning both Omaha boards in 2-2 Texas. */
-export const BOTH_BOARDS = -1;
+/** A Share's board when the pot was won on points over several boards, not on one of them. */
+export const ON_POINTS = -1;
 export interface Share {
   board: number;
   amount: number;
@@ -72,10 +72,13 @@ export interface PotResult {
   amount: number;
   eligible: number[];
   shares: Share[];
+  /** In games with several boards: what each player scored for this pot. Winning a board is 1 point, and a tie shares it. */
+  points?: { seat: number; points: number }[];
 }
 export interface BoardResult {
+  /** Chips paid on this board. Always 0 where pots are won on points. */
   amount: number;
-  /** Everyone paid on this board, main pot winners first. */
+  /** Who won this board, for the main pot first. */
   winners: { seat: number; amount: number }[];
   /** Best hand in the main pot on this board. */
   handName: string | null;
@@ -551,26 +554,41 @@ function named(r: HandRank): Pick<BoardResult, 'handName' | 'note' | 'cards'> {
   return { handName: r.name, note: r.note ?? null, cards: r.cards };
 }
 
-/** Everyone has locked. Either pay out, or go to a deciding board first. */
-function showdown(h: Hand): void {
-  const { decider } = FORMATS[h.format];
-  if (decider === undefined) {
-    finish(h, ...payEachBoard(h, rankAll(h)));
-    return;
+/** One point, in parts that divide evenly between any number of tied players, so equal scores compare as equal. */
+const POINT = 2520;
+/**
+ * Add up points for one pot, among the players in that pot only. Each board gives 1 point to its winner, or an equal
+ * part to each player who ties for it. Returns the scores and everyone on the highest one.
+ */
+function score(h: Hand, ranks: Ranks, seats: number[], boards: number[], start?: Map<number, number>): { total: Map<number, number>; top: number[] } {
+  const total = new Map(start ?? seats.map((s) => [s, 0]));
+  for (const b of boards) {
+    const winners = winnersOn(h, ranks, seats, b);
+    for (const s of winners) total.set(s, total.get(s)! + POINT / winners.length);
   }
+  const best = Math.max(...total.values());
+  return { total, top: oddChipOrder(h).filter((s) => total.get(s) === best) };
+}
+/** The boards dealt during the betting: all of them, except the deciding board in 2-2 Texas. */
+const mainBoards = (h: Hand): number[] => FORMATS[h.format].boards.map((_, i) => i).filter((i) => i !== FORMATS[h.format].decider);
+
+/** Everyone has locked. Either pay out, or go to a deciding board first when players are level on points. */
+function showdown(h: Hand): void {
   const ranks = rankAll(h);
   const pots = buildPots(h.players);
-  const undecided = pots.map((p) => stillIn(h, ranks, p.eligible)).filter((seats) => seats.length > 1);
-  if (!undecided.length) {
-    finish(h, ...payTwoTwo(h, ranks));
-    return;
+  if (FORMATS[h.format].decider !== undefined) {
+    const level = pots.map((p) => score(h, ranks, p.eligible, mainBoards(h)).top).filter((top) => top.length > 1);
+    if (level.length) {
+      h.status = 'third';
+      h.third = {
+        players: oddChipOrder(h).filter((s) => level.some((top) => top.includes(s))),
+        boards: mainBoards(h).map((b) => boardResult(h, ranks, pots[0]!.eligible, b)),
+        hands: Object.fromEntries(ranks),
+      };
+      return;
+    }
   }
-  h.status = 'third';
-  h.third = {
-    players: oddChipOrder(h).filter((s) => undecided.some((u) => u.includes(s))),
-    boards: omahaResults(h, ranks, pots[0]!.eligible),
-    hands: Object.fromEntries(ranks),
-  };
+  finish(h, ...payPots(h, ranks));
 }
 
 /** Deal the next street of the deciding board, and pay out once it is complete. */
@@ -578,66 +596,46 @@ export function stepThird(h: Hand): void {
   if (h.status !== 'third') return;
   const board = h.boards[FORMATS[h.format].decider!]!;
   if (board.length === 5) {
-    finish(h, ...payTwoTwo(h, rankAll(h)));
+    finish(h, ...payPots(h, rankAll(h)));
     return;
   }
   if (h.deckMode !== 'no-burn') h.burns.push(draw(h));
   for (let n = board.length === 0 ? 3 : 1; n > 0; n--) board.push(draw(h));
 }
 
-/** Most games: every pot, main or side, is divided between the boards, and each board pays its own winner. */
-function payEachBoard(h: Hand, ranks: Ranks): [PotResult[], BoardResult[]] {
-  const boards = FORMATS[h.format].boards.map(noResult);
-  const pots = buildPots(h.players).map((pot, potIndex) => ({
-    ...pot,
-    shares: splitEven(pot.amount, boards.length).map((amount, b): Share => {
-      const winners = split(amount, winnersOn(h, ranks, pot.eligible, b));
-      const board = boards[b]!;
-      board.amount += amount;
-      if (potIndex === 0) Object.assign(board, named(ranks.get(winners[0]!.seat)![b]!));
-      addWinners(board, winners);
-      return { board: b, amount, winners };
-    }),
-  }));
-  return [pots, boards];
-}
-function addWinners(board: BoardResult, winners: { seat: number; amount: number }[]): void {
-  for (const w of winners) {
-    const seen = board.winners.find((x) => x.seat === w.seat);
-    if (seen) seen.amount += w.amount;
-    else board.winners.push({ ...w });
-  }
+/** Who won a board and with what. It pays nothing by itself. */
+function boardResult(h: Hand, ranks: Ranks, seats: number[], board: number): BoardResult {
+  const winners = winnersOn(h, ranks, seats, board);
+  return { ...noResult(), winners: winners.map((seat) => ({ seat, amount: 0 })), ...named(ranks.get(winners[0]!)![board]!) };
 }
 
 /**
- * 2-2 Texas: who still has a claim on a pot after the two Omaha boards. Winning or tying both boards beats winning
- * one, so if anyone did, only they are left. Otherwise it is everyone who won or tied a board.
+ * Settle every pot, main and side, in the same way: the player with the most points takes all of it, and players level
+ * on points split it. With a single board that is simply the best hand.
  */
-function stillIn(h: Hand, ranks: Ranks, eligible: number[]): number[] {
-  const [one, two] = [winnersOn(h, ranks, eligible, 0), winnersOn(h, ranks, eligible, 1)];
-  const both = one.filter((s) => two.includes(s));
-  return both.length ? both : oddChipOrder(h).filter((s) => one.includes(s) || two.includes(s));
-}
-/** Who won each Omaha board. These boards decide who takes the pot but pay nothing themselves. */
-function omahaResults(h: Hand, ranks: Ranks, seats: number[]): BoardResult[] {
-  return [0, 1].map((b) => {
-    const winners = winnersOn(h, ranks, seats, b);
-    return { ...noResult(), winners: winners.map((seat) => ({ seat, amount: 0 })), ...named(ranks.get(winners[0]!)![b]!) };
-  });
-}
-function payTwoTwo(h: Hand, ranks: Ranks): [PotResult[], BoardResult[]] {
-  const third = FORMATS[h.format].decider!;
+function payPots(h: Hand, ranks: Ranks): [PotResult[], BoardResult[]] {
+  const { decider, boards: games } = FORMATS[h.format];
   const built = buildPots(h.players);
-  const boards = [...omahaResults(h, ranks, built[0]!.eligible), noResult()];
+  const boards = games.map((_, b) => (b === decider ? noResult() : boardResult(h, ranks, built[0]!.eligible, b)));
   const pots = built.map((pot): PotResult => {
-    const seats = stillIn(h, ranks, pot.eligible);
-    if (seats.length === 1) return { ...pot, shares: [{ board: BOTH_BOARDS, amount: pot.amount, winners: split(pot.amount, seats) }] };
-    const winners = split(pot.amount, winnersOn(h, ranks, seats, third));
-    const board = boards[third]!;
-    if (!board.handName) Object.assign(board, named(ranks.get(winners[0]!.seat)![third]!));
-    board.amount += pot.amount;
-    addWinners(board, winners);
-    return { ...pot, shares: [{ board: third, amount: pot.amount, winners }] };
+    let { total, top } = score(h, ranks, pot.eligible, mainBoards(h));
+    if (decider !== undefined && top.length > 1) {
+      // Only the players level at the top play the deciding board, for one more point.
+      if (!boards[decider]!.handName) boards[decider] = boardResult(h, ranks, top, decider);
+      ({ total, top } = score(h, ranks, top, [decider], total));
+    }
+    const winners = split(pot.amount, top);
+    if (games.length === 1) {
+      const board = boards[0]!;
+      board.amount += pot.amount;
+      for (const w of winners) {
+        const seen = board.winners.find((x) => x.seat === w.seat);
+        if (seen) seen.amount += w.amount;
+        else board.winners.push({ ...w });
+      }
+      return { ...pot, shares: [{ board: 0, amount: pot.amount, winners }] };
+    }
+    return { ...pot, shares: [{ board: ON_POINTS, amount: pot.amount, winners }], points: pot.eligible.map((seat) => ({ seat, points: total.get(seat)! / POINT })) };
   });
   return [pots, boards];
 }

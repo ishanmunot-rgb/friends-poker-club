@@ -1,11 +1,11 @@
 import { LockKeyhole, Minus, Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { key, post } from '../lib/api.ts';
-import { money, signed, tone } from '../lib/format.ts';
+import { money, points, signed, tone } from '../lib/format.ts';
 import { usePrefs } from '../lib/prefs.ts';
 import type { Legal, TableState } from '../lib/socket.ts';
 import { Avatar, ChipStack, Form, NumberField, Sheet, useAction, useToast } from '../lib/ui.tsx';
-import { CardGroups, Locked, Status, useLockClock, useTurnClock } from './Felt.tsx';
+import { CardGroups, Locked, scoreOf, Status, useLockClock, useTurnClock } from './Felt.tsx';
 
 type Send = (m: object) => Promise<any>;
 
@@ -67,6 +67,7 @@ export function Dock({ state, send, online, onChips }: { state: TableState; send
   const swapHint = `Tap two cards to swap them between ${hand?.format === 'lines' ? 'lines' : hand?.format === 'twotwo' ? 'boards' : 'games'}`;
 
   const net = p && done ? p.won - p.total : null;
+  const score = p ? scoreOf(hand, p.seat) : null;
   const key = hand ? `${hand.id}:${hand.turnId}` : '';
   const [raisingAt, setRaisingAt] = useState('');
   const [to, setTo] = useState(0);
@@ -87,7 +88,7 @@ export function Dock({ state, send, online, onChips }: { state: TableState; send
             <Avatar name={me.name} n={me.avatar} size={36} />
             <div className="min-w-0 flex-1 leading-tight"><span className="flex items-center gap-1.5 truncate font-[620]">{me.name}{(hand?.button ?? state.button) === you.seat && <span className="grid size-[18px] place-items-center rounded-full bg-ivory text-[11px] font-[760] text-[#1d1230]" aria-label="Dealer">D</span>}</span>
               <span className="num flex items-center gap-1.5 font-[680] text-gold"><ChipStack amount={me.stack} bb={config.bigBlind} />{money(me.stack, unit)}{me.pending > 0 && <span className="font-[520] text-mute">+{money(me.pending, unit)} next hand</span>}</span></div>
-            {net !== null ? <span className={`num text-xl font-[700] ${tone(net)}`}>{signed(net, unit)}</span> : p?.locked && !done ? <Locked /> : p && !done && !myTurn && p.last && <span className="text-[15px] text-mute">{p.folded ? 'Folded' : p.last}</span>}
+            {net !== null ? <span className="flex items-baseline gap-3">{score !== null && !p!.folded && <span className="num font-[600] text-mute">{points(score)}</span>}<span className={`num text-xl font-[700] ${tone(net)}`}>{signed(net, unit)}</span></span> : p?.locked && !done ? <Locked /> : p && !done && !myTurn && p.last && <span className="text-[15px] text-mute">{p.folded ? 'Folded' : p.last}</span>}
             {myTurn && <span className="font-[680] text-gold">Your turn</span>}
           </div>
         )}

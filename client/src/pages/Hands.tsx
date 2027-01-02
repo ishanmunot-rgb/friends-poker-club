@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { get, useData } from '../lib/api.ts';
-import { dateTime, GAME, money, TINT, type Unit } from '../lib/format.ts';
+import { dateTime, GAME, money, points, TINT, type Unit } from '../lib/format.ts';
 import { usePrefs } from '../lib/prefs.ts';
 import { Card, Loading, Problem, Sheet, useAction } from '../lib/ui.tsx';
 
@@ -52,6 +52,7 @@ function HandDetail({ id, unit, onClose }: { id: string; unit: Unit; onClose: ()
   const L = LABELS[hand.format]!;
   const name = (u: string) => players.find((p: any) => p.user_id === u)?.name ?? 'Player';
   const third = hand.details?.third;
+  const scores: Record<string, number>[] | undefined = hand.details?.points;
   const streets = [...new Set<string>(bets.map((b: any) => b.street))];
   return (
     <Sheet title={`Hand ${hand.number}`} onClose={onClose} wide>
@@ -67,12 +68,14 @@ function HandDetail({ id, unit, onClose }: { id: string; unit: Unit; onClose: ()
                 <p className="mb-1.5 font-[640]" style={{ color: L.board.length > 1 ? TINT[b] : undefined }}>{hand.result_type === 'uncontested' && !own.length ? 'No cards on the board' : label}{third && b === 2 && <span className="font-normal text-mute">, third round for the pot</span>}</p>
                 <div className="flex gap-1.5">{own.map((c: string) => <Card key={c} c={c} w={42} four={four} />)}</div>
                 {shares.map((s: any) => <p key={s.pot} className="num mt-1.5 text-[15px]">{pots.some((x: any) => x.pot > 0) && <span className="text-mute">{s.pot === 0 ? 'Main pot: ' : `Side pot ${s.pot}: `}</span>}{s.winners.map((w: any) => `${name(w.userId)} ${money(w.amount, unit)}`).join(', ')}</p>)}
-                {/* The Omaha boards of 2-2 Texas pay nothing themselves, so say who won them. */}
-                {!shares.length && decided?.winners.length > 0 && <p className="mt-1.5 text-[15px]">{decided.winners.map(name).join(', ')} <span className="text-mute">with {decided.hand}</span></p>}
+                {/* Where the pot is won on points, a board pays nothing itself, so say who won it. */}
+                {!shares.length && decided?.winners.length > 0 && <p className="mt-1.5 text-[15px]">{decided.winners.map(name).join(', ')} <span className="text-mute">{decided.winners.length > 1 ? 'tie ' : ''}with {decided.hand}</span></p>}
               </div>
             );
           })}
-          {pots.filter((p: any) => p.board === -1).map((s: any) => <p key={s.pot} className="num">{pots.some((x: any) => x.pot > 0) && <span className="text-mute">{s.pot === 0 ? 'Main pot: ' : `Side pot ${s.pot}: `}</span>}<b>{name(s.winners[0].userId)}</b> won both boards and takes {money(s.amount, unit)}</p>)}
+          {pots.filter((p: any) => p.board === -1).map((s: any) => <p key={s.pot} className="num">{pots.some((x: any) => x.pot > 0) && <span className="text-mute">{s.pot === 0 ? 'Main pot: ' : `Side pot ${s.pot}: `}</span>}{s.winners.map((w: any, i: number) => <span key={w.userId}>{i > 0 && ', '}<b>{name(w.userId)}</b> {money(w.amount, unit)}</span>)}
+            {/* Hands from before points were counted in every game have no scores. */}
+            {scores?.[s.pot] ? <span className="mt-0.5 block text-[15px] text-mute">{Object.entries<number>(scores[s.pot]).sort((a, b) => b[1] - a[1]).map(([u, n]) => `${name(u)} ${points(n)}`).join(', ')}</span> : <span className="text-mute">, won both boards</span>}</p>)}
           <ul className="grid gap-4">{players.map((p: any) => (
             <li key={p.user_id} className="border-t border-line pt-3">
               <div className="flex justify-between gap-3"><span className="font-[640]">{p.name}{p.folded && <span className="font-normal text-mute">, folded</span>}</span><span className={`num font-[640] ${p.won - p.invested > 0 ? 'text-win' : p.won - p.invested < 0 ? 'text-loss' : ''}`}>{p.won - p.invested > 0 ? '+' : ''}{money(p.won - p.invested, unit)}</span></div>

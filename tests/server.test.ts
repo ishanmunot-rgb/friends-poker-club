@@ -270,15 +270,17 @@ describe('four friends playing on separate connections', () => {
       for (const p of d.players) if (!p.shown && p.user_id !== people[1]!.id) assert.equal(p.cards, null, 'history hides folded cards');
       assert.equal(d.pots.reduce((s: number, x: any) => s + x.amount, 0), d.hand.pot);
       if (format === 'twotwo') {
-        // Either one player took both boards, or there was a third round with five cards and everyone in it known.
+        // Either one player was ahead after two boards, or there was a third round with five cards and everyone in it known.
         let swept = 0, third = 0;
         for (const { id, result_type } of hands) {
           const x = await host.api('GET', `/hands/${id}`);
           if (result_type !== 'showdown') continue;
           for (const s of x.pots) {
-            if (s.board === -1) { swept++; assert.equal(s.winners.length, 1); continue; }
+            const score = x.hand.details.points[s.pot];
+            assert.equal(s.board, -1);
+            assert.ok(s.winners.every((w: any) => score[w.userId] === Math.max(...Object.values<number>(score))));
+            if (Math.abs(Object.values<number>(score).reduce((a, b) => a + b, 0) - 2) < 1e-9) { swept++; assert.equal(s.winners.length, 1); continue; }
             third++;
-            assert.equal(s.board, 2);
             assert.equal(x.boards[2].length, 5);
             assert.ok(s.winners.every((w: any) => x.hand.details.third.includes(w.userId)));
           }
@@ -286,6 +288,18 @@ describe('four friends playing on separate connections', () => {
           assert.ok(x.hand.details.boards[0].winners.length && x.hand.details.boards[1].hand);
         }
         assert.ok(swept > 0 && third > 0, `${swept} won outright, ${third} went to a third round`);
+      }
+      if (format === 'worldcup' || format === 'lines') {
+        for (const { id, result_type } of hands) {
+          const x = await host.api('GET', `/hands/${id}`);
+          if (result_type !== 'showdown') continue;
+          for (const s of x.pots) {
+            const score = x.hand.details.points[s.pot] as Record<string, number>;
+            const best = Math.max(...Object.values(score));
+            assert.ok(Math.abs(Object.values(score).reduce((a, b) => a + b, 0) - 3) < 1e-9, 'three games, three points');
+            assert.deepEqual(s.winners.map((w: any) => w.userId).sort(), Object.keys(score).filter((u) => score[u] === best).sort());
+          }
+        }
       }
       // Every showdown in the history has each player's locked cards, when they were locked, and how.
       let shown = 0;
@@ -453,7 +467,10 @@ describe('locking cards before the showdown', () => {
       const end = await until(() => host.state.hand.status === 'complete' && host.state.hand, 'the payout');
       assert.equal(end.boards[2].cards.length, 5);
       assert.equal(chips(), 3000);
-      assert.equal(end.pots[0].shares[0].board, 2);
+      assert.equal(end.pots[0].shares[0].board, -1);
+      const points = end.pots[0].points.map((x: any) => x.points);
+      assert.ok(Math.abs(points.reduce((a: number, b: number) => a + b, 0) - 3) < 1e-9, 'three boards, three points');
+      for (const w of end.pots[0].shares[0].winners) assert.equal(end.pots[0].points.find((x: any) => x.seat === w.seat).points, Math.max(...points));
       assert.ok(end.pots[0].shares[0].winners.every((w: any) => flop.third.includes(w.seat)));
       for (const p of end.players) assert.equal(p.hands[2] !== null, flop.third.includes(p.seat));
       const saved = await until(() => host.api('GET', `/hands/${handId}`).catch(() => null), 'the hand record');

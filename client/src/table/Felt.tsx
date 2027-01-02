@@ -1,6 +1,6 @@
 import { Lock, Plus } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { money, short, TINT } from '../lib/format.ts';
+import { money, points, pts, short, TINT } from '../lib/format.ts';
 import { usePrefs } from '../lib/prefs.ts';
 import type { Board, HandPlayer, HandView, Seat, TableState } from '../lib/socket.ts';
 import { Avatar, Card, Chip, ChipStack } from '../lib/ui.tsx';
@@ -135,11 +135,13 @@ function Middle({ state, w, h, wide }: { state: TableState; w: number; h: number
   const row = wide && cup;
   // Cards are as big as the felt allows, between the seats and under anyone sitting at the top.
   const above = wide ? (topSeat && !row ? (many ? 82 : 46) : 20) : topSeat ? 62 : 30;
+  const done = hand.status === 'complete';
+  // 2-2 Texas shows the outcome in place of the third board when there was none. Everywhere else it goes under the boards.
+  const lines = hand.format === 'twotwo' && !hand.third ? [] : outcome(state, hand);
   const rows = many ? (row ? 1 : cup ? 2 : 3) : 1;
-  const tall = ((h - above - 62 - (wide ? 20 : 0)) / rows - (cup && !row ? 40 : 27)) / 1.38;
+  const tall = ((h - above - 62 - (wide ? 20 : 0) - (lines.length && lines.length * 18 + 8)) / rows - (cup && !row ? 40 : 27)) / 1.38;
   const broad = row ? (w - 430) / 9.8 : (w - (wide ? 340 : n > 2 ? 186 : 90)) / 5;
   const cw = Math.floor(Math.max(25, Math.min(many ? (wide ? (row ? 64 : 58) : 48) : wide ? 84 : 58, tall, broad)));
-  const done = hand.status === 'complete';
   const gap = Math.max(3, Math.round(cw * 0.09));
   const side = hand.pots.length > 1 ? hand.pots : [];
   const views = hand.boards.map((b, i) => <BoardRow key={b.key} b={b} i={i} hand={hand} state={state} cw={cw} gap={gap} many={many} />);
@@ -153,7 +155,7 @@ function Middle({ state, w, h, wide }: { state: TableState; w: number; h: number
       {row ? <div className="flex items-start gap-7">{views}</div>
         : cup ? <div style={{ width: cw * 5 + gap * 4 }}>{views[0]}<div className="mt-1.5 flex items-start justify-between">{views[1]}{views[2]}</div></div>
         : <div className={`flex flex-col ${many ? 'gap-1.5' : ''}`}>{views}</div>}
-      {done && hand.third && outcome(state, hand).map((t) => <p key={t} className="num text-center text-[13px] font-[640] leading-4">{t}</p>)}
+      {lines.length > 0 && <div className={`mt-1 grid justify-items-center px-3 py-0.5 ${lines.length > 1 ? 'rounded-xl' : 'rounded-full'}`} style={{ background: '#072a1ee6' }}>{lines.map((t) => <p key={t} className="num whitespace-nowrap text-[13.5px] font-[680] leading-[18px] text-gold">{t}</p>)}</div>}
       {!seated && <Status state={state} className="text-[#d7efe2]" />}
     </div>
   );
@@ -189,18 +191,36 @@ function payText(r: NonNullable<Board['result']>, state: TableState, hand: HandV
   const unit = state.config.unit;
   const name = (seat: number) => (seat === state.you.seat ? 'You' : hand.players.find((p) => p.seat === seat)?.name ?? '');
   // With side pots, a game can pay different players different amounts.
-  // The Omaha boards of 2-2 Texas decide who takes the pot without paying anything themselves.
-  if (r.amount === 0) return `${r.winners.map((x) => name(x.seat)).join(', ')} ${r.winners.length > 1 ? 'tie' : r.winners[0]!.seat === state.you.seat ? 'win' : 'wins'}`;
+  // Where pots are won on points, a board gives a point instead of chips.
+  if (r.amount === 0) return `${r.winners.map((x) => name(x.seat)).join(', ')} +${pts(1 / r.winners.length)}`;
   return new Set(r.winners.map((x) => x.amount)).size > 1 ? r.winners.map((x) => `${name(x.seat)} ${short(x.amount, unit)}`).join(', ')
     : `${r.winners.map((x) => name(x.seat)).join(', ')} ${short(r.winners[0]!.amount, unit)}${r.winners.length > 1 ? ' each' : ''}`;
 }
 
-/** 2-2 Texas: who took a pot by winning both Omaha boards, and how much. */
+/** Who took each pot on points, in a line or two. Pots that went to the same players with the same score are added up. */
 function outcome(state: TableState, hand: HandView): string[] {
-  const took = new Map<number, number>();
-  for (const pot of hand.pots) for (const s of pot.shares ?? []) if (s.board === -1) took.set(s.winners[0]!.seat, (took.get(s.winners[0]!.seat) ?? 0) + s.winners[0]!.amount);
-  return [...took].map(([seat, amount]) => `${seat === state.you.seat ? 'You' : hand.players.find((p) => p.seat === seat)?.name} won both boards, ${short(amount, state.config.unit)}`);
+  if (hand.status !== 'complete') return [];
+  const name = (seat: number) => (seat === state.you.seat ? 'You' : hand.players.find((p) => p.seat === seat)?.name ?? '');
+  const lines = new Map<string, { pots: string[]; who: number[]; amount: number; score: number }>();
+  hand.pots.forEach((pot, i) => {
+    const won = pot.shares?.find((s) => s.board === -1)?.winners;
+    if (!won || !pot.points) return;
+    const score = pot.points.find((p) => p.seat === won[0]!.seat)!.points;
+    const key = `${won.map((w) => w.seat).sort().join()}:${score}`;
+    const line = lines.get(key) ?? { pots: [], who: won.map((w) => w.seat).sort((a, b) => Number(b === state.you.seat) - Number(a === state.you.seat)), amount: 0, score };
+    line.pots.push(i === 0 ? 'Main' : hand.pots.length > 2 ? `Side ${i}` : 'Side');
+    line.amount += won.reduce((n, w) => n + w.amount, 0);
+    lines.set(key, line);
+  });
+  return [...lines.values()].map(({ pots, who, amount, score }) => {
+    const names = who.map(name);
+    const all = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]!;
+    const verb = who.length > 1 ? 'split' : all === 'You' ? 'take' : 'takes';
+    return `${lines.size > 1 ? `${pots.join(', ')}: ` : ''}${all} ${verb} ${short(amount, state.config.unit)}${who.length > 2 ? '' : who.length > 1 ? `, ${points(score)} each` : ` with ${points(score)}`}`; // the score is on every seat too, so a long list of names goes without it
+  });
 }
+/** What a player scored for the main pot, once the hand is over. */
+export const scoreOf = (hand: HandView | null, seat: number): number | null => (hand?.status === 'complete' ? hand.pots[0]?.points?.find((p) => p.seat === seat)?.points ?? null : null);
 /** What the third round is for. With side pots, someone can take the main pot outright while others play on for the rest. */
 function prize(hand: HandView): string {
   const [one, two] = [hand.boards[0]!.result!.winners, hand.boards[1]!.result!.winners];
@@ -221,7 +241,7 @@ function BoardRow({ b, i, hand, state, cw, gap, many }: { b: Board; i: number; h
   const spare = hand.format === 'twotwo' && b.key === 'texas' && !b.cards.length;
   const swept = spare && hand.status === 'complete' && hand.result?.type === 'showdown';
   const aside = r && !own ? paid : spare && hand.status !== 'third' ? (hand.status === 'complete' ? 'Not needed' : 'Only if split') : hand.status === 'third' && b.key === 'texas' ? `For the ${prize(hand)}` : '';
-  if (swept) return <div className="grid place-items-center rounded-xl px-3 py-2 text-center" style={{ width, background: '#072a1ecc' }}>{outcome(state, hand).map((t) => <p key={t} className="num text-balance text-[15px] font-[660] leading-snug text-gold">{t}</p>)}</div>;
+  if (swept && outcome(state, hand).length) return <div className="grid place-items-center rounded-xl px-3 py-2 text-center" style={{ width, background: '#072a1ecc' }}>{outcome(state, hand).map((t) => <p key={t} className="num text-balance text-[15px] font-[660] leading-snug text-gold">{t}</p>)}</div>;
   return (
     <section aria-label={b.label} style={{ width: own ? (b.slots === 1 ? cw * 2.35 : cw * 2 + gap + 26) : width, '--c': tint } as React.CSSProperties}>
       {many && (
@@ -237,7 +257,7 @@ function BoardRow({ b, i, hand, state, cw, gap, many }: { b: Board; i: number; h
           return c ? <Card key={c} c={c} w={cw} four={four} className="flip" delay={k < 3 && (hand.street === 'flop' || (hand.status === 'third' && b.cards.length === 3)) ? k * 90 + i * 60 : i * 60} hit={used} tint={tint} dim={Boolean(r) && !own && !used} /> : <div key={k} className={`slot ${spare && hand.status !== 'third' ? 'opacity-50' : ''}`} style={{ '--w': `${cw}px` } as React.CSSProperties} />;
         })}
         {b.key === 'closest' && b.target && <span className="num ml-1 font-display leading-none" style={{ fontSize: cw * (b.target.length > 3 ? 0.5 : 0.64), color: tint }}>{b.target}</span>}
-        {r?.handName && !own && <span className="absolute -bottom-1.5 left-1/2 max-w-full -translate-x-1/2 truncate rounded-full px-2.5 py-px text-[12.5px] font-[660] text-[#1d1230]" style={{ background: tint }}>{r.handName}</span>}
+        {r?.handName && !own && <span className="absolute -bottom-1.5 left-1/2 w-max max-w-[128%] -translate-x-1/2 truncate rounded-full px-2.5 py-px text-[12.5px] font-[660] text-[#1d1230]" style={{ background: tint }}>{r.handName}</span>}
       </div>
       {wilds && !r && <p className="mt-1 whitespace-nowrap text-[13px] font-[620] leading-4">Wild: {wilds}</p>}
       {r && own && <p className="num mt-1 text-[13px] font-[620] leading-[15px]"><span style={{ color: tint }}>{r.handName}</span><br />{paid}</p>}
@@ -298,6 +318,7 @@ function SeatPod({ index, seat: s, at, wide, state, turn, onSit }: { index: numb
   const show = p?.cards && open && !p.folded;
   const note = locking ? (p.locked ? 'LOCKED' : 'Reviewing') : hand?.status === 'third' && !out ? null : s.waiting ? 'Buying in' : s.leaving ? 'Leaving' : p && !done && p.folded ? 'Folded' : p && !done && p.allIn ? 'All-in' : p && !done ? p.last : !s.online ? 'Offline' : s.away ? 'Sitting out' : s.stack === 0 ? 'No chips' : null;
   const won = done && (p?.won ?? 0) > 0;
+  const score = p ? scoreOf(hand, p.seat) : null;
   const many = (hand?.boards.length ?? 1) > 1;
   const flat = !wide && at.side === 'top'; // name beside the medallion, to leave room for the boards
   const bare = Boolean(show && p && (p.cardCount > 3 || state.seats.length > 6) && !wide && !flat); // at a showdown the cards matter more than the medallion
@@ -309,7 +330,8 @@ function SeatPod({ index, seat: s, at, wide, state, turn, onSit }: { index: numb
           {ring && <svg key={ring.key} className="countdown" viewBox="0 0 40 40" aria-hidden><circle cx="20" cy="20" r="17.800" pathLength={100} style={{ '--from': `${ring.used * 100}`, animationDuration: `${ring.ms}ms` } as React.CSSProperties} /></svg>}</span>
         {(hand?.button ?? state.button) === index && <span className={`absolute bottom-0 grid size-[19px] place-items-center rounded-full bg-ivory text-[11px] font-[760] text-[#1d1230] shadow ${flat ? '-left-2' : '-right-2 bottom-2'}`} aria-label="Dealer">D</span>}
       </div>
-      <div className="plate">
+      <div className="plate relative">
+        {score !== null && !p!.folded && <span className={`num absolute -top-[11px] rounded-full ${at.side === 'right' ? '-left-1.5' : '-right-1.5'} bg-[#d8f5e6] px-1.5 text-[11.5px] font-[740] leading-[16px] text-[#0b2a1b]`} aria-label={points(score)}>{pts(score)} {score === 1 ? 'pt' : 'pts'}</span>}
         <span className="block truncate text-[13px] font-[620]">{s.name}</span>
         <span className="num flex items-center justify-center gap-1 text-[14px] font-[700] text-gold">{won ? `+${short(p!.won, config.unit)}` : short(s.stack + (done ? s.pending : 0), config.unit)}</span>
       </div>

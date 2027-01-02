@@ -730,7 +730,8 @@ export class Table {
         `INSERT INTO poker.hands (id, session_id, number, format, structure, deck_mode, small_blind, big_blind, button_seat, status, result_type, pot, started_at, ended_at, details)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'complete', $10, $11, to_timestamp($12 / 1000.0), now(), $13)`,
         [h.id, session.id, h.number, h.format, h.structure, h.deckMode, h.sb, h.bb, h.buttonSeat, r.type, r.pots.reduce((s, p) => s + p.amount, 0), next.handStartedAt,
-          JSON.stringify({ boards: r.boards.map((b) => ({ winners: b.winners.map((w) => byId(w.seat)), hand: b.handName })), third: h.third?.players.map(byId) ?? null })]);
+          JSON.stringify({ boards: r.boards.map((b) => ({ winners: b.winners.map((w) => byId(w.seat)), hand: b.handName })), third: h.third?.players.map(byId) ?? null,
+            ...(r.pots[0]?.points ? { points: r.pots.map((p) => Object.fromEntries(p.points!.map((x) => [byId(x.seat), x.points]))) } : {}) })]);
       await q.query(
         `INSERT INTO poker.hand_players (hand_id, user_id, seat, start_stack, end_stack, invested, won, folded, shown, hand_names, allocation, locked_at, locked_by)
          SELECT $1, x.* FROM jsonb_to_recordset($2::jsonb) AS x(user_id uuid, seat smallint, start_stack int, end_stack int, invested int, won int, folded boolean,
@@ -1044,7 +1045,7 @@ export class Table {
         target: b.key === 'closest' && h.boards[i]![0] !== undefined ? showNumber(targetNumber(h.boards[i]![0], h.rules.ten)) : null, result: boardView(h.result?.boards[i] ?? h.third?.boards[i]) })),
       pot: done ? h.result!.pots.reduce((n, p) => n + p.amount, 0) : potTotal(h),
       gathered: done ? 0 : potTotal(h) - streetBets,
-      pots: done ? h.result!.pots.map((p) => ({ amount: p.amount, eligible: p.eligible, shares: p.shares.map((s) => ({ board: s.board, winners: s.winners })) })) : pots,
+      pots: done ? h.result!.pots.map((p) => ({ amount: p.amount, eligible: p.eligible, shares: p.shares.map((s) => ({ board: s.board, winners: s.winners })), points: p.points ?? null })) : pots,
       currentBet: h.currentBet, toAct: h.toAct,
       turnMs: h.toAct === null ? null : Math.max(0, this.turnEndsAt - Date.now()), turnTotalMs: this.config.turnSeconds * 1000,
       lockMs: h.status === 'locking' ? Math.max(0, this.lockEndsAt - Date.now()) : null, lockTotalMs: this.config.lockSeconds * 1000,
